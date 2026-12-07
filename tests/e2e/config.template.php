@@ -8,8 +8,12 @@ $dbuser = getenv('E2E_DB_USER') ?: 'root';
 $dbpass = getenv('E2E_DB_PASS') ?: '';
 $dbhost = getenv('E2E_DB_HOST') ?: '127.0.0.1';
 $pdo = new PDO("mysql:host=$dbhost;dbname=$dbname;charset=utf8mb4", $dbuser, $dbpass, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-$connect = mysqli_connect($dbhost, $dbuser, $dbpass, $dbname);
-mysqli_set_charset($connect, 'utf8mb4');
+// مثل config پیشنهادی سرور: وبهوک (index.php) بدون اتصال mysqli اجرا می‌شود
+$connect = null;
+if (basename($_SERVER['SCRIPT_FILENAME'] ?? '') !== 'index.php') {
+    $connect = mysqli_connect($dbhost, $dbuser, $dbpass, $dbname);
+    mysqli_set_charset($connect, 'utf8mb4');
+}
 $admin_ids = ['900'];
 $report_admin_id = '901';
 $receipt_admin_id = '902';

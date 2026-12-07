@@ -1997,20 +1997,17 @@ telegram('sendMessage', [
     // ]);
     // Editmessagetext($from_id, $message_id, $textbotlang['users']['stateus']['descriptions_removeservice'], $confirmremove);
 } elseif (preg_match('/confirmremoveservices-(\w+)/', $datain, $dataget)) {
-    $checkcancelservice = mysqli_query($connect, "SELECT * FROM cancel_service WHERE id_user = '$from_id' AND status = 'waiting'");
-    if (mysqli_num_rows($checkcancelservice) != 0) {
+    $checkcancelservice = $pdo->prepare("SELECT 1 FROM cancel_service WHERE id_user = ? AND status = 'waiting' LIMIT 1");
+    $checkcancelservice->execute([$from_id]);
+    if ($checkcancelservice->fetchColumn() !== false) {
         sendmessage($from_id, $textbotlang['users']['stateus']['exitsrequsts'], null, 'HTML');
         return;
     }
     $usernamepanel = $dataget[1];
     $nameloc = select("invoice", "*", "username", $usernamepanel, "select");
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
-    $stmt = $connect->prepare("INSERT IGNORE INTO cancel_service (id_user, username,description,status) VALUES (?, ?, ?, ?)");
-    $descriptions = "0";
-    $Status = "waiting";
-    $stmt->bind_param("ssss", $from_id, $usernamepanel, $descriptions, $Status);
-    $stmt->execute();
-    $stmt->close();
+    $stmt = $pdo->prepare("INSERT IGNORE INTO cancel_service (id_user, username,description,status) VALUES (?, ?, ?, ?)");
+    $stmt->execute([(string)$from_id, $usernamepanel, "0", "waiting"]);
     $DataUserOut = $ManagePanel->DataUser($marzban_list_get['name_panel'], $usernamepanel);
     #-------------status----------------#
     $status = $DataUserOut['status'];
@@ -6387,7 +6384,7 @@ if ($text == "🌟 مبلغ هدیه استارت") {
     }
     sendmessage($from_id, "✅ با موفقیت ثبت گردید", $keyboardadmin, 'HTML');
     step("home", $from_id);
-    $marzban_list_get = mysqli_fetch_assoc(mysqli_query($connect, "SELECT * FROM marzban_panel WHERE name_panel = '{$nameloc['Service_location']}'"));
+    $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
     $DataUserOut = $ManagePanel->DataUser($marzban_list_get['name_panel'], $user['Processing_value']);
     if (isset ($DataUserOut['status'])) {
         $ManagePanel->RemoveUser($marzban_list_get['name_panel'], $user['Processing_value']);
@@ -6398,9 +6395,8 @@ if ($text == "🌟 مبلغ هدیه استارت") {
     sendmessage($nameloc['id_user'], "✅ کاربری گرامی درخواست حذف شما با نام کاربری  {$user['Processing_value']} موافقت گردید.", null, 'HTML');
     $pricecancel = number_format(intval($text));
     if (intval($text) != 0) {
-        $Balance_id_cancel = mysqli_fetch_assoc(mysqli_query($connect, "SELECT * FROM user WHERE id = '{$nameloc['id_user']}' LIMIT 1"));
-        $Balance_id_cancel_fee = intval($Balance_id_cancel['Balance']) + intval($text);
-        update("user", "Balance", $Balance_id_cancel_fee, "id", $nameloc['id_user']);
+        // افزایش اتمی موجودی تا با پرداخت هم‌زمان تداخل نکند
+        $pdo->prepare("UPDATE user SET Balance = Balance + ? WHERE id = ?")->execute([intval($text), $nameloc['id_user']]);
         sendmessage($nameloc['id_user'], "💰کاربر گرامی مبلغ $pricecancel تومان به موجودی شما اضافه گردید.", null, 'HTML');
     }
     $text_report = "⭕️ یک ادمین سرویس کاربر که درخواست حذف داشت را تایید کرد
@@ -6416,4 +6412,6 @@ if (!empty($setting['Channel_Report'])) {
     }
 }
 
-$connect->close();
+if ($connect instanceof mysqli) {
+    $connect->close();
+}

@@ -314,8 +314,10 @@ function generateUsername($from_id,$Metode,$username,$randomString,$text)
         return $username."_".$randomString;
     }
     elseif($Metode == "نام کاربری + عدد به ترتیب"){
-        $statistics = mysqli_fetch_assoc(mysqli_query($connect, "SELECT COUNT(id_user)  FROM invoice WHERE id_user = '$from_id'"));
-        $countInvoice = intval($statistics['COUNT(id_user)']) + 1 ;
+        global $pdo;
+        $stmtCount = $pdo->prepare("SELECT COUNT(id_user) FROM invoice WHERE id_user = ?");
+        $stmtCount->execute([$from_id]);
+        $countInvoice = intval($stmtCount->fetchColumn()) + 1;
         return $username."_".$countInvoice;
     }
     elseif($Metode == "نام کاربری دلخواه")return $text;
