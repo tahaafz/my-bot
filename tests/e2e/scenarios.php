@@ -648,6 +648,44 @@ scenario('25. Multi-month plans: duration is asked first, then only that duratio
     check(anyText(calls('1027'), 'Plan90') && user('1027')['step'] === 'payment', 'picking it opens the normal invoice', [texts(calls('1027')), user('1027')['step']]);
 });
 
+scenario('26. Renewal also asks for the duration first when the server has several', function () {
+    seedUser('1028', 0);
+    seedService('1028', 'svc1028');
+    mark();
+    callback('1028', 'extend_svc1028');
+    check(buttons(calls('1028')) === ['serviceextendselect_p1', 'product_svc1028'], 'one duration: renewal list shown directly', buttons(calls('1028')));
+
+    q("INSERT INTO product (code_product, name_product, price_product, Volume_constraint, Location, Service_time) VALUES ('p90', 'Plan90', 540000, 90, '/all', 90), ('p180', 'Plan180', 960000, 180, '/all', 180)");
+    mark();
+    callback('1028', 'extend_svc1028');
+    $c = calls('1028');
+    check(buttons($c) === ['renewdur_30_svc1028', 'renewdur_90_svc1028', 'renewdur_180_svc1028', 'product_svc1028'] && anyText($c, 'مدت تمدید'), 'asks for the renewal duration', [texts($c), buttons($c)]);
+    mark();
+    callback('1028', 'renewdur_180_svc1028');
+    check(buttons(calls('1028')) === ['serviceextendselect_p180', 'extend_svc1028', 'product_svc1028'], '6-month: only the 180-day plan, with a back-to-durations button', buttons(calls('1028')));
+    mark();
+    callback('1028', 'serviceextendselect_p180');
+    check(anyText(calls('1028'), 'Plan180') || anyText(calls('1028'), '180'), 'picking it opens the renewal invoice', texts(calls('1028')));
+});
+
+scenario('27. Payment step: another message leaves it instead of building a payment link', function () {
+    seedUser('1029', 0);
+    q("UPDATE user SET trusteduser = 99, Processing_value = '1500000', step = 'get_step_payment' WHERE id = '1029'");
+    mark();
+    message('1029', 'some other text');
+    message('1029', 'more text');
+    $c = calls('1029');
+    check(!anyText($c, 'لینک پرداخت') && !anyText($c, 'فاکتور پرداخت'), 'no payment link built for unrelated messages', texts($c));
+    check((int)q("SELECT COUNT(*) c FROM Payment_report WHERE id_user = '1029'")[0]['c'] === 0, 'no unpaid payment rows created');
+    check(user('1029')['step'] === 'home', 'left the payment step', user('1029')['step']);
+
+    seedUser('1030', 0);
+    q("UPDATE user SET trusteduser = 1, Processing_value = '200000', step = 'get_step_payment' WHERE id = '1030'");
+    mark();
+    callback('1030', 'cart_to_offline');
+    check(anyText(calls('1030'), '200,000') && user('1030')['step'] === 'cart_to_cart_user', 'tapping the payment button still works for trusted users', [texts(calls('1030')), user('1030')['step']]);
+});
+
 // ---------------------------------------------------------------------------
 $failed = array_filter($results, fn($r) => !$r[1]);
 echo "\n" . (count($results) - count($failed)) . " passed, " . count($failed) . " failed\n";

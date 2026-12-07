@@ -22,3 +22,12 @@ ALTER TABLE invoice
   ADD COLUMN live_check_locked_at DATETIME NULL,
   ADD COLUMN live_check_last_at DATETIME NULL;
 ALTER TABLE Payment_report ADD COLUMN credited_toman BIGINT NULL;
+
+-- exists in production but not in install/table.php
+CREATE TABLE IF NOT EXISTS Payment_message (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  id_user varchar(200) NULL,
+  message_id varchar(200) NULL,
+  time varchar(200) NULL,
+  status varchar(200) NULL
+);

@@ -27,6 +27,7 @@ $textbotlang['users']['sell']['service_sell'] = "🛍 اشتراک های خری
     ⚜️برای مشاهده اطلاعات روی نام کاربری کلیک کنید";
 $textbotlang['users']['sell']['Service-select'] = "🛒 لوکیشن دریافت شد سرویسی که میخواهید خریداری کنید را انتخاب نمایید.";
 $textbotlang['users']['sell']['duration-select'] = "🕔 مدت اشتراک مورد نظر خود را انتخاب کنید.";
+$textbotlang['users']['extend']['duration-select'] = "🕔 مدت تمدید مورد نظر خود را انتخاب کنید.";
 $textbotlang['users']['sell']['duration-labels'] = [
     30 => "یک ماهه",
     90 => "سه ماهه (۱۰٪ تخفیف 🔥)",

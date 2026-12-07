@@ -1584,8 +1584,9 @@ telegram('sendMessage', [
         "🔗 لینک اشتراک جدید شما:\n<code>$newSubUrl</code>\n\n" .
         "این لینک را در اپلیکیشن خود جایگزین لینک قبلی کنید.";
     sendmessage($from_id, $successText, null, 'HTML');
-} elseif (preg_match('/extend_(\w+)/', $datain, $dataget)) {
-    $username = $dataget[1];
+} elseif (preg_match('/^(?:extend|renewdur_(\d+))_(\w+)$/', $datain, $dataget)) {
+    $username = $dataget[2];
+    $renewDays = ($dataget[1] ?? '') !== '' ? (int)$dataget[1] : null;
 //     $textmounth = "🕔 برای خرید اشتراک مدت زمان سرویس خود را انتخاب کنید
 // اشتراک ها بصورت خودکار شامل تخفیف هستند✅";
 //     $mounths = json_encode([
@@ -1609,14 +1610,33 @@ telegram('sendMessage', [
         update("user", "Processing_value", $username, "id", $from_id);
     }
     $location = $nameloc['Service_location'];
-    $stmt = $pdo->prepare("SELECT * FROM product WHERE (Location = :location OR Location = '/all') ORDER BY CAST(Service_time AS UNSIGNED), CAST(price_product AS UNSIGNED), id");
-    $stmt->bindParam(':location', $location, PDO::PARAM_STR);
-    $stmt->execute();
+    // مثل خرید: اگر محصول با مدت‌های مختلف هست، اول مدت تمدید پرسیده می‌شود
+    $renewDurations = sellDurationsForLocation($location);
+    if ($renewDays === null && count($renewDurations) > 1) {
+        $durationKeyboard = ['inline_keyboard' => []];
+        foreach ($renewDurations as $days) {
+            $durationKeyboard['inline_keyboard'][] = [['text' => sellDurationLabel($days), 'callback_data' => "renewdur_{$days}_{$username}"]];
+        }
+        $durationKeyboard['inline_keyboard'][] = [['text' => "🏠 بازگشت به اطلاعات سرویس", 'callback_data' => "product_" . $username]];
+        Editmessagetext($from_id, $message_id, $textbotlang['users']['extend']['duration-select'], json_encode($durationKeyboard));
+        return;
+    }
+    $sqlExtend = "SELECT * FROM product WHERE (Location = :location OR Location = '/all')";
+    $paramsExtend = [':location' => $location];
+    if ($renewDays !== null) {
+        $sqlExtend .= " AND CAST(Service_time AS UNSIGNED) = :days";
+        $paramsExtend[':days'] = $renewDays;
+    }
+    $stmt = $pdo->prepare($sqlExtend . " ORDER BY CAST(Service_time AS UNSIGNED), CAST(price_product AS UNSIGNED), id");
+    $stmt->execute($paramsExtend);
     $productextend = ['inline_keyboard' => []];
     while ($result = $stmt->fetch(PDO::FETCH_ASSOC)) {
         $productextend['inline_keyboard'][] = [
             ['text' => $result['name_product'], 'callback_data' => "serviceextendselect_" . $result['code_product']]
         ];
+    }
+    if ($renewDays !== null && count($renewDurations) > 1) {
+        $productextend['inline_keyboard'][] = [['text' => "🔙 انتخاب مدت دیگر", 'callback_data' => "extend_" . $username]];
     }
     $productextend['inline_keyboard'][] = [
         ['text' => "🏠 بازگشت به اطلاعات سرویس", 'callback_data' => "product_" . $username]
@@ -2806,10 +2826,20 @@ if ($text == $datatextbot['text_Add_Balance']) {
         step('home', $from_id);
         return;
     }
+    // فقط زدن یکی از دکمه‌های روش پرداخت فاکتور می‌سازد؛ هر پیام یا دکمه دیگری از این مرحله خارج می‌شود
+    $paymentMethodButtons = ["cart_to_offline", "zarinpal", "aqayepardakht", "nowpayments", "iranpay", "perfectmoney"];
+    if (!in_array($datain, $paymentMethodButtons, true)) {
+        step('home', $from_id);
+        return;
+    }
     if($user['trusteduser'] == 99) {
         $datain = "aqayepardakht";
     } elseif($user['trusteduser'] > 0) {
         $datain = "cart_to_offline";
+    }
+    // برای درگاه‌ها یک فاکتور کافی است؛ زدن دوباره دکمه قدیمی فاکتور جدید نمی‌سازد
+    if (in_array($datain, ["zarinpal", "aqayepardakht", "nowpayments", "iranpay"], true)) {
+        step('home', $from_id);
     }
     if ($datain == "cart_to_offline") {
         $PaySetting = select("PaySetting", "ValuePay", "NamePay", "CartDescription", "select")['ValuePay'];
