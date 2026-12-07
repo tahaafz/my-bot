@@ -1,6 +1,1 @@
 .claude/settings.json
-error_log
-*.log
-*.sql
-*.sql.gz
-cron/users.json
