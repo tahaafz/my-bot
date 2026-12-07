@@ -738,6 +738,28 @@ scenario('30. Cron warnings carry a "renew this service" button that opens its r
     check(in_array('serviceextendselect_p1', buttons(calls('1033')), true), 'tapping it opens the renewal list for that service', buttons(calls('1033')));
 });
 
+scenario('31. Long broadcast text is queued in full; over 4096 characters is refused', function () {
+    global $W;
+    $info = "$W/x/bot/cron/info";
+    @unlink($info);
+    seedUser('900', 0);
+    $long = str_repeat('سلام این یک پیام همگانی طولانی است. ', 60); // about 2,200 characters
+    message('900', '✉️ ارسال همگانی');
+    mark();
+    message('900', $long);
+    check(user('900')['step'] === 'gettextforsendall', 'long text accepted, waiting for confirm', [user('900')['step'], texts(calls('900'))]);
+    message('900', 'تایید');
+    $queued = is_file($info) ? json_decode(file_get_contents($info), true) : null;
+    check(is_array($queued) && $queued['text'] === $long && (string)$queued['id_admin'] === '900', 'full text written to the send queue', is_array($queued) ? mb_strlen($queued['text']) : $queued);
+    @unlink($info);
+    @unlink("$W/x/bot/cron/users.json");
+
+    message('900', '✉️ ارسال همگانی');
+    mark();
+    message('900', str_repeat('الف', 5000));
+    check(anyText(calls('900'), '۴,۰۹۶') && user('900')['step'] === 'getconfirmsendall', 'over 4096 characters: told why, still waiting for a shorter text', [texts(calls('900')), user('900')['step']]);
+});
+
 // ---------------------------------------------------------------------------
 $failed = array_filter($results, fn($r) => !$r[1]);
 echo "\n" . (count($results) - count($failed)) . " passed, " . count($failed) . " failed\n";

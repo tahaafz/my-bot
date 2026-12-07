@@ -1,5 +1,5 @@
 # لاگ‌ها، بکاپ‌ها و فایل‌های داخلی از وب قابل دانلود نباشند
-<FilesMatch "(^error_log$|\.log$|\.sql$|\.sql\.gz$|\.bak$|^users\.json$|^composer\.(json|lock)$|^README\.md$|^LICENSE$)">
+<FilesMatch "(^error_log$|^info$|^draft_[0-9]+\.json$|^broadcast_query_[0-9]+\.json$|\.log$|\.sql$|\.sql\.gz$|\.bak$|^users\.json$|^composer\.(json|lock)$|^README\.md$|^LICENSE$)">
     <IfModule mod_authz_core.c>
         Require all denied
     </IfModule>

@@ -766,6 +766,58 @@ function channelMemberStatus(string $userId, string $channel, bool $fresh = fals
     return $status;
 }
 
+// متن پیام همگانی در فایل نگه داشته می‌شود؛ ستون Processing_value برای متن طولانی جا ندارد
+function broadcastDraftPath(string $adminId): string
+{
+    return __DIR__ . '/cron/draft_' . preg_replace('/\D/', '', $adminId) . '.json';
+}
+
+function broadcastSaveDraft(string $adminId, $text, bool $pin): bool
+{
+    global $backadmin, $textbotlang;
+    $text = (string)$text;
+    if (trim($text) === '') {
+        sendmessage($adminId, $textbotlang['Admin']['ManageUser']['ErrorText'], $backadmin, 'HTML');
+        return false;
+    }
+    $length = mb_strlen($text);
+    if ($length > 4096) {
+        sendmessage($adminId, "❌ متن پیام " . number_format($length) . " کاراکتر است؛ تلگرام حداکثر ۴,۰۹۶ کاراکتر را در یک پیام قبول می‌کند. متن را کوتاه‌تر کنید و دوباره بفرستید.", $backadmin, 'HTML');
+        return false;
+    }
+    // پیش‌نمایش؛ اگر تلگرام متن را قبول نکند (مثلاً علامت < یا > در متن) همین‌جا معلوم می‌شود
+    $preview = sendmessage($adminId, $text, null, 'HTML');
+    if (!is_object($preview) || empty($preview->ok)) {
+        $reason = is_object($preview) ? (string)($preview->description ?? '') : '';
+        sendmessage($adminId, "❌ تلگرام این متن را قبول نکرد و برای کاربران هم ارسال نمی‌شود." . ($reason !== '' ? "\n\nدلیل: " . htmlspecialchars($reason) : '') . "\n\nاگر در متن علامت &lt; یا &gt; یا &amp; هست، آن را حذف کنید.", $backadmin, 'HTML');
+        return false;
+    }
+    $draft = ['text' => $text, 'id_admin' => $adminId];
+    if ($pin) {
+        $draft['pin'] = true;
+    }
+    if (file_put_contents(broadcastDraftPath($adminId), json_encode($draft, JSON_UNESCAPED_UNICODE)) === false) {
+        sendmessage($adminId, "❌ ذخیره متن پیام ممکن نشد، دوباره تلاش کنید.", $backadmin, 'HTML');
+        return false;
+    }
+    return true;
+}
+
+// پیش‌نویس تاییدشده را به صف ارسال (cron/info) منتقل می‌کند
+function broadcastPublishDraft(string $adminId): bool
+{
+    global $backadmin;
+    $path = broadcastDraftPath($adminId);
+    $draft = is_file($path) ? file_get_contents($path) : false;
+    if ($draft === false || !is_array(json_decode($draft, true))) {
+        sendmessage($adminId, "❌ متن پیام پیدا نشد. دوباره از دکمه ارسال همگانی شروع کنید.", $backadmin, 'HTML');
+        return false;
+    }
+    file_put_contents(__DIR__ . '/cron/info', $draft);
+    @unlink($path);
+    return true;
+}
+
 set_error_handler("customErrorHandler");
 #---------channel--------------#
 $tch = '';
@@ -4057,8 +4109,9 @@ if ($text == "📨 ارسال پیام") {
     sendmessage($from_id, $textbotlang['Admin']['ManageUser']['GetText'], $backadmin, 'HTML');
     step('getconfirmsendall', $from_id);
 }elseif($user['step'] == "getconfirmsendall"){
-    savedata("clear","text",$text);
-    savedata("save","id_admin",$from_id);
+    if (!broadcastSaveDraft((string)$from_id, $text, false)) {
+        return;
+    }
     sendmessage($from_id,"در صورت تایید متن زیر را ارسال نمایید
     تایید", $backadmin, 'HTML');
     step("gettextforsendall",$from_id);
@@ -4074,8 +4127,10 @@ if ($text == "📨 ارسال پیام") {
             ],
         ]
     ]);
+        if (!broadcastPublishDraft((string)$from_id)) {
+            return;
+        }
         file_put_contents('cron/users.json',json_encode($result));
-        file_put_contents('cron/info',$user['Processing_value']);
             sendmessage($from_id, "📌 پیام شما  در صف ارسال قرار گرفت پس از ارسال پیام تایید برای شما ارسال می شود ( ارسال پیام ممکن است  حداکثر 8 ساعت زمان ببرد بدلیل محدودیت های تلگرام )", $Respuseronse, 'HTML');
         }
 }elseif($datain == "cancel_sendmessage"){
@@ -4087,9 +4142,9 @@ if ($text == "📨 ارسال پیام") {
     sendmessage($from_id, $textbotlang['Admin']['ManageUser']['GetText'], $backadmin, 'HTML');
     step('getconfirmsendallpin', $from_id);
 } elseif ($user['step'] == "getconfirmsendallpin") {
-    savedata("clear", "text", $text);
-    savedata("save", "id_admin", $from_id);
-    savedata("save", "pin", true);
+    if (!broadcastSaveDraft((string)$from_id, $text, true)) {
+        return;
+    }
     sendmessage($from_id, "در صورت تایید متن زیر را ارسال نمایید
     تایید", $backadmin, 'HTML');
     step("gettextforsendallpin", $from_id);
@@ -4103,8 +4158,10 @@ if ($text == "📨 ارسال پیام") {
                 [['text' => "لغو ارسال", 'callback_data' => 'cancel_sendmessage']],
             ]
         ]);
+        if (!broadcastPublishDraft((string)$from_id)) {
+            return;
+        }
         file_put_contents('cron/users.json', json_encode($result));
-        file_put_contents('cron/info', $user['Processing_value']);
         sendmessage($from_id, "📌 پیام شما در صف ارسال قرار گرفت و برای هر کاربر پین خواهد شد.", $Respuseronse, 'HTML');
     }
 } elseif ($text == "🗂 ارسال همگانی با کوئری") {
@@ -4139,8 +4196,9 @@ if ($text == "📨 ارسال پیام") {
         sendmessage($from_id, $textbotlang['Admin']['ManageUser']['ErrorText'], $backadmin, 'HTML');
         return;
     }
-    savedata("clear", "text", $text);
-    savedata("save", "id_admin", $from_id);
+    if (!broadcastSaveDraft((string)$from_id, $text, false)) {
+        return;
+    }
     $previewFile = 'cron/broadcast_query_' . $from_id . '.json';
     $previewUsers = is_file($previewFile) ? json_decode(file_get_contents($previewFile), true) : [];
     $countText = number_format(is_array($previewUsers) ? count($previewUsers) : 0);
@@ -4159,6 +4217,10 @@ if ($text == "📨 ارسال پیام") {
         step('home', $from_id);
         return;
     }
+    if (!broadcastPublishDraft((string)$from_id)) {
+        step('home', $from_id);
+        return;
+    }
     step('home', $from_id);
     $cancelKeyboard = json_encode([
         'inline_keyboard' => [
@@ -4168,7 +4230,6 @@ if ($text == "📨 ارسال پیام") {
         ]
     ]);
     file_put_contents('cron/users.json', json_encode(array_values($previewUsers)));
-    file_put_contents('cron/info', $user['Processing_value']);
     @unlink($previewFile);
     sendmessage($from_id, "📌 پیام شما در صف ارسال قرار گرفت و فقط برای کاربران همین کوئری فرستاده می‌شود. پس از ارسال، پیام تایید برای شما ارسال می‌شود.", $cancelKeyboard, 'HTML');
 } elseif ($text == "📤 فوروارد همگانی") {
