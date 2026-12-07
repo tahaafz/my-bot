@@ -7,6 +7,7 @@ $fp = fopen($stateFile . '.lock', 'c');
 flock($fp, LOCK_EX);
 $state = file_exists($stateFile) ? (json_decode(file_get_contents($stateFile), true) ?: []) : [];
 $method = $_SERVER['REQUEST_METHOD'];
+file_put_contents($stateFile . '.log', $method . ' ' . ($_SERVER['REQUEST_URI'] ?? '') . "\n", FILE_APPEND);
 // E2E_PANEL_STATE.down: the panel answers every call with a non-JSON error page (outage)
 if (file_exists($stateFile . '.down') && ($_SERVER['REQUEST_URI'] ?? '') !== '/api/admin/token') {
     http_response_code(502);

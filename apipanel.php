@@ -48,6 +48,8 @@ function getuser($usernameac,$location)
     $url =  $marzban_list_get['url_panel'].'/api/user/' . $usernameac;
     $header_value = 'Bearer ';
     $ch = curl_init();
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 20);
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_HTTPGET, true);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
@@ -73,6 +75,8 @@ function ResetUserDataUsage($usernameac,$location)
     $url =  $marzban_list_get['url_panel'].'/api/user/' . $usernameac.'/reset';
     $header_value = 'Bearer ';
     $ch = curl_init();
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_POST , true);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
@@ -131,6 +135,8 @@ if(isset($nameprotocol['vless']) && $marzban_list_get['flow'] == "flowon"){
     $payload = json_encode($data);
 
     $ch = curl_init();
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_POST, true);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
@@ -156,6 +162,8 @@ function Get_System_Stats($location){
     $header_value = 'Bearer ';
 
     $ch = curl_init();
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 20);
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_HTTPGET, true);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
@@ -180,6 +188,8 @@ function removeuser($location,$username)
     $header_value = 'Bearer ';
 
     $ch = curl_init();
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'DELETE');
     curl_setopt($ch, CURLOPT_HTTPGET, true);
@@ -243,6 +253,8 @@ function revoke_sub($username,$location)
     $header_value = 'Bearer ';
 
     $ch = curl_init();
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_POST , true);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);

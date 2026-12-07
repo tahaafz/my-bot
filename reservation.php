@@ -692,13 +692,15 @@ function purchaseRetryApply(array $row): string
     $userRow = select("user", "*", "id", $userId, "select");
     $panel = select("marzban_panel", "*", "name_panel", $location, "select");
     $created = null;
-    if ($userRow && $panel && (int)($panel['status'] ?? 1) === 1) {
+    if ($userRow && $panel && (int)($panel['status'] ?? 1) === 1 && !reservationPanelSkipped($location)) {
         // مدت سرویس از لحظه‌ی ساخته شدن حساب می‌شود
         $datac = [
             'expire' => strtotime("+" . (int)($product['Service_time'] ?? 0) . " days"),
             'data_limit' => (float)($product['Volume_constraint'] ?? 0) * pow(1024, 3),
         ];
+        $startedAt = microtime(true);
         $out = createPanelUserWithRetry($location, $username_ac, $datac, 1);
+        reservationNotePanelResponse($location, $out, $startedAt);
         if (!empty($out['username'])) {
             $created = $out;
         } else {
@@ -757,10 +759,30 @@ function processPurchaseRetries(int $limit = 50): array
 // مبلغ همان لحظه کسر می‌شود و ردیف با وضعیت queued ذخیره می‌شود. کرون هر دقیقه
 // وضعیت سرویس را از پنل می‌گیرد و وقتی حجم یا زمان تمام شد تمدید را اعمال می‌کند.
 // ---------------------------------------------------------------------------
-const DEFERRED_LOW_BYTES = 209715200;        // ۲۰۰ مگ یا کمتر باقی‌مانده = پایان حجم
-const DEFERRED_EXPIRE_MARGIN = 1800;         // ۳۰ دقیقه یا کمتر تا انقضا = پایان زمان
+const DEFERRED_LOW_BYTES = 262144000;        // ۲۵۰ مگ یا کمتر باقی‌مانده = پایان حجم
+const DEFERRED_EXPIRE_MARGIN = 3600;         // ۱ ساعت یا کمتر تا انقضا = پایان زمان
 const DEFERRED_ADMIN_ALERT_SECONDS = 1800;   // اگر ۳۰ دقیقه اعمال نشد، به ادمین خبر داده می‌شود (تمدید لغو نمی‌شود)
 const DEFERRED_STALE_PROCESSING = 900;       // ردیف گیرکرده در processing بعد از ۱۵ دقیقه آزاد می‌شود
+
+// پنلی که در همین اجرای کرون جواب نداده، تا اجرای بعد دوباره صدا زده نمی‌شود تا بقیه‌ی کارها پشت تایم‌اوت آن نمانند
+const PANEL_SLOW_SECONDS = 8;
+$GLOBALS['reservationDownPanels'] = [];
+
+function reservationPanelSkipped(string $location): bool
+{
+    return !empty($GLOBALS['reservationDownPanels'][$location]);
+}
+
+function reservationNotePanelResponse(string $location, $out, float $startedAt): void
+{
+    if (is_array($out) && !empty($out['username'])) {
+        return;
+    }
+    $msg = is_array($out) ? (string)($out['msg'] ?? '') : '';
+    if (!is_array($out) || $msg === 'empty or unexpected response from panel' || microtime(true) - $startedAt >= PANEL_SLOW_SECONDS) {
+        $GLOBALS['reservationDownPanels'][$location] = true;
+    }
+}
 
 // تمدیدی که به خاطر خطای پنل انجام نشد: مبلغ کسرشده می‌ماند و کرون هر دقیقه تا موفقیت تلاش می‌کند
 function renewalQueueRetry(array $userRow, array $invoice, array $product, int $price, ?array $target, string $reason): int
@@ -968,7 +990,13 @@ function deferredRenewalApply(array $row, ?array $currentData = null): string
     $panel = select("marzban_panel", "*", "name_panel", $invoice['Service_location'], "select");
     $data = $currentData;
     if ($panel && (int)($panel['status'] ?? 1) === 1 && ($data === null || empty($data['username']))) {
-        $data = $ManagePanel->DataUser($invoice['Service_location'], $serviceUsername);
+        if (reservationPanelSkipped((string)$invoice['Service_location'])) {
+            $data = [];
+        } else {
+            $startedAt = microtime(true);
+            $data = $ManagePanel->DataUser($invoice['Service_location'], $serviceUsername);
+            reservationNotePanelResponse((string)$invoice['Service_location'], $data, $startedAt);
+        }
     }
     $immediate = !empty($payload['immediate']);
     if (!$panel || (int)($panel['status'] ?? 1) !== 1 || empty($data['username'])) {

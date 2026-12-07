@@ -476,10 +476,10 @@ scenario('15. Replace-volume invoice offers deferred renewal; it waits until vol
     check((int)panelState()['svc1013']['data_limit'] === 10 * 1024 ** 3, 'panel untouched while volume remains');
     runCron();
     check(deferredRow('1013')['status'] === 'queued', 'cron leaves it queued while service is active');
-    setPanelUser('svc1013', ['used_traffic' => 10 * 1024 ** 3 - 250 * 1024 ** 2]);
+    setPanelUser('svc1013', ['used_traffic' => 10 * 1024 ** 3 - 300 * 1024 ** 2]);
     runCron();
-    check(deferredRow('1013')['status'] === 'queued', 'still queued with 250 MB left');
-    setPanelUser('svc1013', ['used_traffic' => 10 * 1024 ** 3 - 150 * 1024 ** 2]);
+    check(deferredRow('1013')['status'] === 'queued', 'still queued with 300 MB left');
+    setPanelUser('svc1013', ['used_traffic' => 10 * 1024 ** 3 - 240 * 1024 ** 2]);
     mark();
     runCron();
     $p = panelState()['svc1013'];
@@ -494,12 +494,12 @@ scenario('15. Replace-volume invoice offers deferred renewal; it waits until vol
 scenario('16. Deferred renewal applies when the time runs out', function () {
     openReplaceInvoice('1014', 'svc1014', 500000);
     callback('1014', 'confirmdeferred-p1');
-    setPanelUser('svc1014', ['expire' => time() + 45 * 60]);
+    setPanelUser('svc1014', ['expire' => time() + 75 * 60]);
     runCron();
-    check(deferredRow('1014')['status'] === 'queued', 'not applied with 45 minutes left');
-    setPanelUser('svc1014', ['expire' => time() + 20 * 60]);
+    check(deferredRow('1014')['status'] === 'queued', 'not applied with 75 minutes left');
+    setPanelUser('svc1014', ['expire' => time() + 50 * 60]);
     runCron();
-    check(deferredRow('1014')['status'] === 'done' && panelState()['svc1014']['expire'] > time() + 29 * 86400, 'applied with 20 minutes left', deferredRow('1014'));
+    check(deferredRow('1014')['status'] === 'done' && panelState()['svc1014']['expire'] > time() + 29 * 86400, 'applied with 50 minutes left', deferredRow('1014'));
 });
 
 scenario('17. A queued renewal cannot be cancelled', function () {
@@ -855,6 +855,26 @@ scenario('34. Same queued-renewal tap delivered twice (Telegram retry or double 
     curl_multi_close($mh);
     $rows = q("SELECT * FROM reservation WHERE id_user = '1037' AND type = 'renew_deferred' AND status = 'queued'");
     check(count($rows) === 1 && (int)user('1037')['Balance'] === 400000, 'two taps at the same moment: one queued renewal, charged once', [count($rows), user('1037')['Balance']]);
+});
+
+scenario('35. A panel that does not answer is asked once per cron run, not once per queued renewal', function () {
+    global $PANEL_STATE;
+    foreach (['1040', '1041', '1042'] as $u) {
+        openReplaceInvoice($u, 'svc' . $u, 500000);
+        callback($u, 'confirmdeferred-p1');
+    }
+    touch($PANEL_STATE . '.down');
+    file_put_contents($PANEL_STATE . '.log', '');
+    runCron();
+    $gets = substr_count((string)file_get_contents($PANEL_STATE . '.log'), 'GET /api/user/svc104');
+    check($gets === 1, 'one status request for three queued renewals', $gets);
+    check(deferredRow('1040')['status'] === 'queued' && deferredRow('1041')['status'] === 'queued' && deferredRow('1042')['status'] === 'queued', 'all still queued');
+    unlink($PANEL_STATE . '.down');
+    foreach (['1040', '1041', '1042'] as $u) {
+        setPanelUser('svc' . $u, ['used_traffic' => 10 * 1024 ** 3]);
+    }
+    runCron();
+    check(deferredRow('1040')['status'] === 'done' && deferredRow('1041')['status'] === 'done' && deferredRow('1042')['status'] === 'done', 'all applied once the panel is back');
 });
 
 // ---------------------------------------------------------------------------

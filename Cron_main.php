@@ -31,6 +31,12 @@
 ini_set('error_log', __DIR__ . '/cron_main_errors.log');
 date_default_timezone_set('Asia/Tehran');
 
+// اگر اجرای قبلی هنوز تمام نشده، این اجرا کاری نمی‌کند (قفل با تمام شدن پروسه خودکار آزاد می‌شود)
+$cronLock = @fopen(sys_get_temp_dir() . '/bot_cron_main_' . md5(__DIR__) . '.lock', 'c');
+if ($cronLock && !flock($cronLock, LOCK_EX | LOCK_NB)) {
+    exit;
+}
+
 require_once __DIR__ . '/../../env/config.php';
 require_once __DIR__ . '/apipanel.php';
 require_once __DIR__ . '/panels.php';
@@ -183,7 +189,14 @@ foreach ($byPanel as $panelName => $invoices) {
 
         try {
             // ── دریافت اطلاعات از پنل ────────────────────────────
+            // پنلی که در همین اجرا جواب نداده دوباره صدا زده نمی‌شود؛ دقیقه‌ی بعد بررسی می‌شود
+            if (reservationPanelSkipped((string)$panelName)) {
+                $pdo->prepare("UPDATE invoice SET live_check_locked_at = NULL WHERE id_invoice = ?")->execute([$inv]);
+                continue;
+            }
+            $startedAt = microtime(true);
             $ud = $ManagePanel->DataUser($panelName, $uname);
+            reservationNotePanelResponse((string)$panelName, $ud, $startedAt);
 
             if (empty($ud['username'])) {
                 $errMsg  = strtolower((string)($ud['msg'] ?? ''));
