@@ -42,9 +42,17 @@ http_response_code(200);
 ignore_user_abort(true);
 if (function_exists('fastcgi_finish_request')) {
     fastcgi_finish_request();
+} elseif (function_exists('litespeed_finish_request')) {
+    // هاست LiteSpeed: بدون این، تلگرام تا پایان اجرا منتظر می‌ماند و اگر طول بکشد همان پیام را دوباره می‌فرستد
+    litespeed_finish_request();
 } else {
     ob_end_clean();
     flush();
+}
+
+// هر آپدیت تلگرام فقط یک بار پردازش می‌شود (تلگرام در صورت تأخیر همان آپدیت را دوباره می‌فرستد)
+if (!markUpdateProcessed((int)($update['update_id'] ?? 0))) {
+    exit;
 }
 
 #-------------Variable----------#
@@ -818,6 +826,34 @@ function broadcastPublishDraft(string $adminId): bool
     return true;
 }
 
+function markUpdateProcessed(int $updateId): bool
+{
+    global $pdo;
+    if ($updateId <= 0) {
+        return true;
+    }
+    $insert = function () use ($pdo, $updateId): bool {
+        $stmt = $pdo->prepare("INSERT IGNORE INTO processed_updates (update_id, created_at) VALUES (?, ?)");
+        $stmt->execute([$updateId, time()]);
+        return $stmt->rowCount() > 0;
+    };
+    try {
+        try {
+            $fresh = $insert();
+        } catch (PDOException $e) {
+            $pdo->exec("CREATE TABLE IF NOT EXISTS processed_updates (update_id BIGINT UNSIGNED PRIMARY KEY, created_at INT UNSIGNED NOT NULL, KEY created_at (created_at)) ENGINE=InnoDB");
+            $fresh = $insert();
+        }
+        if (random_int(1, 200) === 1) {
+            $pdo->prepare("DELETE FROM processed_updates WHERE created_at < ?")->execute([time() - 2 * 86400]);
+        }
+        return $fresh;
+    } catch (Throwable $e) {
+        // اگر جدول در دسترس نبود، پیام بی‌جواب نمی‌ماند
+        return true;
+    }
+}
+
 set_error_handler("customErrorHandler");
 #---------channel--------------#
 $tch = '';
@@ -1543,9 +1579,6 @@ $infoExpire
         $textinfo .= "\n\n⏳ تمدید این سرویس ثبت شده و به محض پاسخ دادن سرور به‌صورت خودکار اعمال می‌شود.";
     } elseif (!empty($deferredRow) && $deferredRow['status'] === 'queued') {
         $textinfo .= "\n\n⏳ این سرویس یک تمدید در صف دارد که پس از اتمام حجم یا زمان فعلی به‌صورت خودکار اعمال می‌شود.";
-        $kbDeferred = json_decode($keyboardsetting, true);
-        array_splice($kbDeferred['inline_keyboard'], count($kbDeferred['inline_keyboard']) - 1, 0, [[['text' => '❌ لغو تمدید در صف', 'callback_data' => 'cancel_deferred_' . $deferredRow['id']]]]);
-        $keyboardsetting = json_encode($kbDeferred);
     }
     update("user", "Processing_value", json_encode([
         'username'     => $username,
@@ -1901,6 +1934,12 @@ telegram('sendMessage', [
 } elseif (preg_match('/^confirmdeferred-(.*)/', $datain, $dataget)) {
     $codeproduct = $dataget[1];
     if (($user['Processing_value_one'] ?? '') !== $codeproduct || empty($user['Processing_value'])) {
+        return;
+    }
+    // دکمه فقط یک بار عمل می‌کند، حتی اگر دو بار پشت سر هم زده شود
+    $claimDeferred = $pdo->prepare("UPDATE user SET Processing_value_one = 'none' WHERE id = ? AND Processing_value_one = ?");
+    $claimDeferred->execute([$from_id, $codeproduct]);
+    if ($claimDeferred->rowCount() === 0) {
         return;
     }
     $procValDeferred = json_decode($user['Processing_value'] ?? '', true);
@@ -2770,17 +2809,13 @@ if($user['trusteduser'] > 0) {
 
 
 
-if (preg_match('/^cancel_deferred_(\d+)$/', $datain, $deferredMatch)) {
-    $deferredRow = reservationById((int)$deferredMatch[1]);
-    if ($deferredRow && deferredRenewalCancelByUser((string)$from_id, (int)$deferredMatch[1])) {
-        Editmessagetext($from_id, $message_id, "✅ تمدید در صف لغو شد و مبلغ " . number_format((int)$deferredRow['price']) . " تومان به کیف پول شما برگشت.", null);
-    } else {
-        telegram('answerCallbackQuery', [
-            'callback_query_id' => $callback_query_id,
-            'text' => 'این تمدید دیگر قابل لغو نیست.',
-            'show_alert' => true,
-        ]);
-    }
+// دکمه‌ی «لغو تمدید در صف» حذف شده؛ تمدید هیچ‌وقت لغو نمی‌شود. دکمه‌های قدیمی داخل چت فقط پیام می‌دهند.
+if (preg_match('/^cancel_deferred_\d+$/', $datain)) {
+    telegram('answerCallbackQuery', [
+        'callback_query_id' => $callback_query_id,
+        'text' => 'تمدید ثبت‌شده قابل لغو نیست و به‌صورت خودکار اعمال می‌شود.',
+        'show_alert' => true,
+    ]);
     return;
 }
 #-------------------[ text_Add_Balance ]---------------------#

@@ -73,6 +73,9 @@ function telegram($method, $datas = [])
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
     curl_setopt($ch, CURLOPT_POSTFIELDS, $datas);
+    // اگر اتصال به تلگرام قطع بود، درخواست بی‌نهایت معطل نمی‌ماند
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 40);
     $res = curl_exec($ch);
     if (curl_error($ch)) {
         var_dump(curl_error($ch));

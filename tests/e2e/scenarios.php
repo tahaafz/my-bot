@@ -52,6 +52,7 @@ function resetWorld(): void
     file_put_contents($PANEL_STATE, '{}');
     @unlink($PANEL_STATE . '.fail');
     @unlink($PANEL_STATE . '.down');
+    try { $pdo->exec("DELETE FROM processed_updates"); } catch (Throwable $e) {}
     @unlink($PANEL_STATE . '.lose_create');
     $pdo->exec("UPDATE setting SET Bot_Status = 'on', roll_Status = 'off', get_number = 'off', NotUser = 'onnotuser', Channel_Report = NULL");
     q("INSERT INTO marzban_panel (name_panel, url_panel, username_panel, password_panel, type, MethodUsername, status, sell_enabled, renew_mode, proxies, inbounds)
@@ -139,9 +140,9 @@ function post(array $update): void
     curl_close($ch);
 }
 
-function callback(string $userId, string $data): void
+function callback(string $userId, string $data, ?int $updateId = null): void
 {
-    post(['update_id' => random_int(1, 1 << 30), 'callback_query' => [
+    post(['update_id' => $updateId ?? random_int(1, 1 << 30), 'callback_query' => [
         'id' => (string)random_int(1, 1 << 30), 'from' => ['id' => (int)$userId, 'username' => 'u' . $userId, 'first_name' => 'T'],
         'message' => ['message_id' => 55, 'chat' => ['id' => (int)$userId, 'type' => 'private'], 'text' => 'previous bot message'],
         'data' => $data,
@@ -370,7 +371,7 @@ scenario('7. Two top-ups approved at the same time buy only once', function () {
     $hs = [];
     foreach ($orders as $o) {
         $h = curl_init($BOT_URL);
-        curl_setopt_array($h, [CURLOPT_POST => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 120, CURLOPT_POSTFIELDS => json_encode(['update_id' => 1, 'callback_query' => [
+        curl_setopt_array($h, [CURLOPT_POST => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 120, CURLOPT_POSTFIELDS => json_encode(['update_id' => random_int(1, 1 << 30), 'callback_query' => [
             'id' => '1', 'from' => ['id' => 900, 'username' => 'admin'], 'message' => ['message_id' => 1, 'chat' => ['id' => 900, 'type' => 'private'], 'text' => 'previous bot message'], 'data' => 'Confirm_pay_' . $o]])]);
         curl_multi_add_handle($mh, $h);
         $hs[] = $h;
@@ -501,18 +502,20 @@ scenario('16. Deferred renewal applies when the time runs out', function () {
     check(deferredRow('1014')['status'] === 'done' && panelState()['svc1014']['expire'] > time() + 29 * 86400, 'applied with 20 minutes left', deferredRow('1014'));
 });
 
-scenario('17. Cancelling a queued renewal refunds it', function () {
+scenario('17. A queued renewal cannot be cancelled', function () {
     openReplaceInvoice('1015', 'svc1015', 500000);
+    mark();
     callback('1015', 'confirmdeferred-p1');
+    $c = calls('1015');
     $id = deferredRow('1015')['id'];
+    $balance = (int)user('1015')['Balance'];
+    check(!in_array('cancel_deferred_' . $id, buttons($c), true) && !anyText($c, 'انصراف'), 'no cancel option in the queued message', texts($c));
     mark();
     callback('1015', 'cancel_deferred_' . $id);
-    check(anyText(calls('1015'), 'تمدید در صف لغو شد') && (int)user('1015')['Balance'] === 500000, 'cancelled and refunded', [texts(calls('1015')), user('1015')['Balance']]);
+    check(deferredRow('1015')['status'] === 'queued' && (int)user('1015')['Balance'] === $balance && $balance < 500000, 'old cancel button does nothing', [deferredRow('1015'), user('1015')['Balance']]);
     setPanelUser('svc1015', ['used_traffic' => 10 * 1024 ** 3]);
     runCron();
-    check(deferredRow('1015')['status'] === 'cancelled' && (int)panelState()['svc1015']['data_limit'] === 10 * 1024 ** 3, 'nothing applied after cancel');
-    callback('1015', 'cancel_deferred_' . $id);
-    check((int)user('1015')['Balance'] === 500000, 'second cancel does not refund twice');
+    check(deferredRow('1015')['status'] === 'done' && (int)panelState()['svc1015']['data_limit'] === 30 * 1024 ** 3, 'still applied when due', deferredRow('1015'));
 });
 
 scenario('18. Deferred renewal with low balance runs after top-up', function () {
@@ -606,7 +609,7 @@ scenario('20. Service info shows the queued renewal and applies it on open when 
     mark();
     callback('1019', 'product_svc1019');
     $c = calls('1019');
-    check(anyText($c, 'تمدید در صف دارد') && in_array('cancel_deferred_' . deferredRow('1019')['id'], buttons($c), true), 'queued note and cancel button shown', texts($c));
+    check(anyText($c, 'تمدید در صف دارد') && !in_array('cancel_deferred_' . deferredRow('1019')['id'], buttons($c), true), 'queued note shown without cancel button', texts($c));
     setPanelUser('svc1019', ['used_traffic' => 10 * 1024 ** 3]);
     callback('1019', 'product_svc1019');
     check(deferredRow('1019')['status'] === 'done' && (int)panelState()['svc1019']['data_limit'] === 30 * 1024 ** 3, 'applied when the user opens the service', deferredRow('1019'));
@@ -820,6 +823,38 @@ scenario('31. Long broadcast text is queued in full; over 4096 characters is ref
     mark();
     message('900', str_repeat('الف', 5000));
     check(anyText(calls('900'), '۴,۰۹۶') && user('900')['step'] === 'getconfirmsendall', 'over 4096 characters: told why, still waiting for a shorter text', [texts(calls('900')), user('900')['step']]);
+});
+
+scenario('34. Same queued-renewal tap delivered twice (Telegram retry or double tap) charges and queues once', function () {
+    openReplaceInvoice('1036', 'svc1036', 600000);
+    $updateId = random_int(1, 1 << 30);
+    mark();
+    callback('1036', 'confirmdeferred-p1', $updateId);
+    callback('1036', 'confirmdeferred-p1', $updateId);
+    check((int)user('1036')['Balance'] === 400000, 'same update processed once: charged once', user('1036')['Balance']);
+    check(count(array_filter(calls('901'), fn($c) => str_contains((string)($c['params']['text'] ?? ''), 'تمدید در پایان دوره ثبت شد'))) === 1, 'admin told once');
+
+    openReplaceInvoice('1037', 'svc1037', 600000);
+    mark();
+    $mh = curl_multi_init();
+    $handles = [];
+    foreach ([1, 2] as $i) {
+        global $BOT_URL;
+        $ch = curl_init($BOT_URL);
+        curl_setopt_array($ch, [CURLOPT_POST => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 120, CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+            CURLOPT_POSTFIELDS => json_encode(['update_id' => random_int(1, 1 << 30), 'callback_query' => [
+                'id' => (string)random_int(1, 1 << 30), 'from' => ['id' => 1037, 'username' => 'u1037', 'first_name' => 'T'],
+                'message' => ['message_id' => 55, 'chat' => ['id' => 1037, 'type' => 'private'], 'text' => 'previous bot message'],
+                'data' => 'confirmdeferred-p1',
+            ]])]);
+        curl_multi_add_handle($mh, $ch);
+        $handles[] = $ch;
+    }
+    do { curl_multi_exec($mh, $running); curl_multi_select($mh); } while ($running > 0);
+    foreach ($handles as $ch) { curl_multi_remove_handle($mh, $ch); curl_close($ch); }
+    curl_multi_close($mh);
+    $rows = q("SELECT * FROM reservation WHERE id_user = '1037' AND type = 'renew_deferred' AND status = 'queued'");
+    check(count($rows) === 1 && (int)user('1037')['Balance'] === 400000, 'two taps at the same moment: one queued renewal, charged once', [count($rows), user('1037')['Balance']]);
 });
 
 // ---------------------------------------------------------------------------
