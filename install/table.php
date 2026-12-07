@@ -886,3 +886,23 @@ try {
 } catch (Exception $e) {
     file_put_contents('error_log', $e->getMessage());
 }
+//-----------------------------------------------------------------
+try {
+    $result = $connect->query("CREATE TABLE IF NOT EXISTS reservation (
+        id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        id_user VARCHAR(64) NOT NULL,
+        type VARCHAR(16) NOT NULL,
+        price BIGINT NOT NULL,
+        payload TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+        status VARCHAR(16) NOT NULL DEFAULT 'pending',
+        note TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL,
+        created_at INT NOT NULL,
+        updated_at INT NOT NULL,
+        KEY idx_user_status (id_user, status)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE utf8mb4_bin");
+    if (!$result) {
+        echo "table reservation".mysqli_error($connect);
+    }
+} catch (Exception $e) {
+    file_put_contents('error_log', $e->getMessage());
+}

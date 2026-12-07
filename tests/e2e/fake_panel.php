@@ -1,0 +1,48 @@
+<?php
+if (PHP_SAPI !== 'cli-server' || !getenv('E2E_PANEL_STATE')) { http_response_code(404); exit; }
+// Fake Marzban panel. State lives in E2E_PANEL_STATE (JSON); a file E2E_PANEL_STATE.fail makes every write fail.
+$stateFile = getenv('E2E_PANEL_STATE');
+$fail = file_exists($stateFile . '.fail');
+$fp = fopen($stateFile . '.lock', 'c');
+flock($fp, LOCK_EX);
+$state = file_exists($stateFile) ? (json_decode(file_get_contents($stateFile), true) ?: []) : [];
+$method = $_SERVER['REQUEST_METHOD'];
+$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+$body = json_decode(file_get_contents('php://input'), true) ?: [];
+header('Content-Type: application/json');
+
+function out($code, $data) { http_response_code($code); echo json_encode($data); }
+function userView($u) {
+    return $u + [
+        'status' => 'active', 'used_traffic' => 0, 'online_at' => null,
+        'links' => ['vless://' . $u['username'] . '@example.com:443'],
+        'subscription_url' => 'https://sub.example.com/sub/' . $u['username'],
+    ];
+}
+
+if ($path === '/api/admin/token') {
+    out(200, ['access_token' => 'fake-token']);
+} elseif ($path === '/api/user' && $method === 'POST') {
+    if ($fail) { out(400, ['detail' => 'fake panel failure']); }
+    elseif (isset($state[$body['username']])) { out(409, ['detail' => 'User already exists']); }
+    else {
+        $state[$body['username']] = ['username' => $body['username'], 'expire' => $body['expire'] ?? 0, 'data_limit' => $body['data_limit'] ?? 0, 'used_traffic' => 0];
+        out(200, userView($state[$body['username']]));
+    }
+} elseif (preg_match('~^/api/user/([^/]+)(/reset)?$~', $path, $m)) {
+    $name = urldecode($m[1]);
+    if (!isset($state[$name])) { out(404, ['detail' => 'User not found']); }
+    elseif (!empty($m[2])) {
+        if ($fail) { out(400, ['detail' => 'fake panel failure']); }
+        else { $state[$name]['used_traffic'] = 0; out(200, userView($state[$name])); }
+    } elseif ($method === 'GET') { out(200, userView($state[$name])); }
+    elseif ($method === 'PUT') {
+        if ($fail) { out(400, ['detail' => 'fake panel failure']); }
+        else { $state[$name] = array_merge($state[$name], array_intersect_key($body, ['expire' => 1, 'data_limit' => 1])); out(200, userView($state[$name])); }
+    } elseif ($method === 'DELETE') { unset($state[$name]); out(200, ['detail' => 'deleted']); }
+    else { out(405, ['detail' => 'method']); }
+} else {
+    out(404, ['detail' => 'not found']);
+}
+file_put_contents($stateFile, json_encode($state));
+flock($fp, LOCK_UN);

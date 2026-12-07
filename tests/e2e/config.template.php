@@ -1,0 +1,15 @@
+<?php
+if (PHP_SAPI !== 'cli' && PHP_SAPI !== 'cli-server') { http_response_code(404); exit; }
+// Test-only config for the e2e harness. Never used in production.
+$APIKEY = 'E2E_TEST_TOKEN';
+$usernamebot = 'e2e_test_bot';
+$dbname = getenv('E2E_DB') ?: 'bot_e2e';
+$dbuser = getenv('E2E_DB_USER') ?: 'root';
+$dbpass = getenv('E2E_DB_PASS') ?: '';
+$dbhost = getenv('E2E_DB_HOST') ?: '127.0.0.1';
+$pdo = new PDO("mysql:host=$dbhost;dbname=$dbname;charset=utf8mb4", $dbuser, $dbpass, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+$connect = mysqli_connect($dbhost, $dbuser, $dbpass, $dbname);
+mysqli_set_charset($connect, 'utf8mb4');
+$admin_ids = ['900'];
+$report_admin_id = '901';
+$receipt_admin_id = '902';

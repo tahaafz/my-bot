@@ -11,6 +11,7 @@ require_once 'text.php';
 require_once 'functions.php';
 require_once 'panels.php';
 require_once 'vendor/autoload.php';
+require_once __DIR__ . '/reservation.php';
 use Endroid\QrCode\Encoding\Encoding;
 use Endroid\QrCode\ErrorCorrectionLevel;
 use Endroid\QrCode\QrCode;
@@ -579,14 +580,21 @@ function approveCartPaymentByOrder(string $orderId, bool $autoApproved = false):
         return ['ok' => false, 'reason' => 'already_rejected', 'payment' => $paymentReport];
     }
 
+    global $pdo;
     $balanceRow = select("user", "*", "id", $paymentReport['id_user'], "select");
     if (!$balanceRow) {
         return ['ok' => false, 'reason' => 'user_not_found', 'payment' => $paymentReport];
     }
 
-    $newBalance = (int)$balanceRow['Balance'] + (int)$paymentReport['price'];
-    update("user", "Balance", $newBalance, "id", $paymentReport['id_user']);
-    update("Payment_report", "payment_Status", $autoApproved ? "auto_paid" : "paid", "id_order", $orderId);
+    // تغییر وضعیت و افزایش موجودی به‌صورت اتمیک، تا دو تایید هم‌زمان نه رسید را دو بار شارژ کنند
+    // و نه شارژ دیگری را بازنویسی و گم کنند
+    $claim = $pdo->prepare("UPDATE Payment_report SET payment_Status = ? WHERE id_order = ? AND payment_Status NOT IN ('paid', 'auto_paid', 'reject', 'auto_reverted')");
+    $claim->execute([$autoApproved ? "auto_paid" : "paid", $orderId]);
+    if ($claim->rowCount() === 0) {
+        return ['ok' => false, 'reason' => 'already_paid', 'payment' => $paymentReport];
+    }
+    $pdo->prepare("UPDATE user SET Balance = Balance + ? WHERE id = ?")->execute([(int)$paymentReport['price'], $paymentReport['id_user']]);
+    $newBalance = (int)(select("user", "Balance", "id", $paymentReport['id_user'], "select")['Balance'] ?? 0);
 
     $paymentReport = select("Payment_report", "*", "id_order", $orderId, "select");
     return ['ok' => true, 'payment' => $paymentReport, 'user' => $balanceRow, 'new_balance' => $newBalance];
@@ -663,7 +671,7 @@ set_error_handler("customErrorHandler");
 #---------channel--------------#
 $tch = '';
 if (isset ($channels['link']) && $from_id != 0) {
-    $response = json_decode(file_get_contents('https://api.telegram.org/bot' . $APIKEY . "/getChatMember?chat_id=@{$channels['link']}&user_id=$from_id"));
+    $response = json_decode(file_get_contents(telegramApiBase() . '/bot' . $APIKEY . "/getChatMember?chat_id=@{$channels['link']}&user_id=$from_id"));
     $tch = $response->result->status;
 }
 if ($user['username'] == "none" || $user['username'] == null) {
@@ -1294,7 +1302,7 @@ if (preg_match('/product_(\w+)/', $datain, $dataget)) {
     $nameloc = select("invoice", "*", "username", $username, "select");
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
       if (!$marzban_list_get || (int)($marzban_list_get['status'] ?? 1) !== 1) {
-        sendmessage($from_id, $textbotlang['users']['sell']['service_not_available'], $keyboard, 'html');
+        sendmessage($from_id, $textbotlang['users']['sell']['panel_unavailable'], $keyboard, 'html');
         return;
     }
       $DataUserOut = null;
@@ -1509,7 +1517,7 @@ telegram('sendMessage', [
    $nameloc = select("invoice", "*", "username", $username, "select");
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
     if (!$marzban_list_get || (int)($marzban_list_get['status'] ?? 1) !== 1) {
-        Editmessagetext($from_id, $message_id, $textbotlang['users']['sell']['service_not_available'], null);
+        Editmessagetext($from_id, $message_id, $textbotlang['users']['sell']['panel_unavailable'], null);
         return;
     }
     $existingProc = json_decode($user['Processing_value'] ?? '', true);
@@ -1627,15 +1635,16 @@ telegram('sendMessage', [
 حجم تمدید : {$product['Volume_constraint']} گیگ{$replaceWarning}
 
 
-✅ برای تایید و تمدید سرویس روی دکمه زیر کلیک کنید
-❌ برای تمدید باید کیف پول خود را شارژ کنید.";
+✅ برای تایید و تمدید سرویس روی دکمه زیر کلیک کنید";
+    if ((int)$user['Balance'] < (int)$product['price_product']) {
+        $textextend .= "\n❌ برای تمدید باید کیف پول خود را شارژ کنید.";
+    }
     Editmessagetext($from_id, $message_id, $textextend, $keyboardextend);
 	} elseif (preg_match('/confirmserivce-(.*)/', $datain, $dataget)) {
 	    $codeproduct = $dataget[1];
 	    if (($user['Processing_value_one'] ?? '') !== $codeproduct || empty($user['Processing_value'])) {
 	        return;
 	    }
-	    Editmessagetext($from_id, $message_id, "⏳ در حال انجام فرایند تمدید هستیم، لطفاً چند لحظه صبر کنید...", null);
 	    $procValConfirm  = json_decode($user['Processing_value'] ?? '', true);
 	    $serviceUsername = is_array($procValConfirm) ? ($procValConfirm['username'] ?? $user['Processing_value']) : $user['Processing_value'];
 	    $nameloc = select("invoice", "*", "username", $serviceUsername, "select");
@@ -1647,7 +1656,7 @@ telegram('sendMessage', [
 	    $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
 	    if (!$marzban_list_get || (int)($marzban_list_get['status'] ?? 1) !== 1) {
 	        update("user", "Processing_value_one", "none", "id", $from_id);
-	        sendmessage($from_id, $textbotlang['users']['sell']['service_not_available'], null, 'HTML');
+	        sendmessage($from_id, $textbotlang['users']['sell']['panel_unavailable'], null, 'HTML');
 	        return;
 	    }
 	    $stmt = $pdo->prepare("SELECT * FROM product WHERE (Location = :Location OR location = '/all') AND code_product = :code_product LIMIT 1");
@@ -1662,18 +1671,13 @@ telegram('sendMessage', [
 	    }
 	    $priceProduct = (int)$product['price_product'];
 	    $userBalance = (int)$user['Balance'];
-		    if ($userBalance < $priceProduct) {
-		        $minimumChargeFormatted = number_format(walletChargeMinimum($user));
-		        $confirmRenewKeyboard = json_encode([
-		            'inline_keyboard' => [
-		                [['text' => '✅ متوجه شدم، ادامه می‌دهم', 'callback_data' => 'confirm_wallet_charge']],
-		                [['text' => '🏠 بازگشت به منوی اصلی', 'callback_data' => 'backuser']],
-		            ]
-		        ]);
-		        sendmessage($from_id, "🚨 موجودی حساب کاربری شما کافی نمی‌باشد.\n\n⚠️ <b>توجه:</b>\nبه دلیل محدودیت بانکی، امکان شارژ کیف پول به مبلغ کمتر از <b>{$minimumChargeFormatted} تومان</b> وجود ندارد.\n\nبرای شارژ کیف پول روی دکمه زیر کلیک کنید:", $confirmRenewKeyboard, 'HTML');
+	    if ($userBalance < $priceProduct) {
+	        reservationCreateAndNotify($user, 'renew', $priceProduct, [
+	            'username' => $serviceUsername,
+	            'code_product' => $codeproduct,
+	        ]);
 	        return;
 	    }
-	    $usernamepanel = $nameloc['username'];
 	    $stmt = $pdo->prepare("UPDATE user SET Balance = Balance - :price_subtract, Processing_value_one = 'none' WHERE id = :id AND Processing_value_one = :code_product AND Balance >= :price_minimum");
 	    $stmt->execute([
 	        ':price_subtract' => $priceProduct,
@@ -1684,156 +1688,9 @@ telegram('sendMessage', [
 	    if ($stmt->rowCount() === 0) {
 	        return;
 	    }
-	    $currentData = null;
-    for ($di = 1; $di <= 3; $di++) {
-        $currentData = $ManagePanel->DataUser($nameloc['Service_location'], $serviceUsername);
-        if (!empty($currentData) && isset($currentData['username'])) break;
-        if ($di < 3) sleep(1);
-    }
-    $remainingVolume = 0;
-    if (!empty($currentData['data_limit'])) {
-        $remainingVolume = max(0, ($currentData['data_limit'] ?? 0) - ($currentData['used_traffic'] ?? 0));
-    }
-    $dataFetched = !empty($currentData) && isset($currentData['username']);
-    if (!$dataFetched) {
-        $stmt = $pdo->prepare("UPDATE user SET Balance = Balance + :price WHERE id = :id");
-        $stmt->execute([':price' => $priceProduct, ':id' => $from_id]);
-        update("user", "Processing_value_one", "none", "id", $from_id);
-        sendmessage($from_id, "❌ در حال حاضر امکان دریافت اطلاعات سرویس از پنل وجود ندارد.\n\nمبلغ به کیف پول شما برگشت. لطفاً چند دقیقه دیگر مجدد تلاش کنید.", null, 'HTML');
-        sendmessage($report_admin_id,"⚠️ خطا در دریافت اطلاعات سرویس (تمدید لغو شد)\n👤 یوزر: <code>$from_id</code> @$username\n🖥 پنل: {$nameloc['Service_location']}\n👤 نام کاربری پنل: <code>$usernamepanel</code>", null, 'HTML');
-        return;
-    }
-        $preRemainGB  = round($remainingVolume / pow(1024, 3), 2);
-        $preLimitGB   = $currentData['data_limit']  ? round($currentData['data_limit']  / pow(1024, 3), 2) : 0;
-        $preUsedGB    = $currentData['used_traffic'] ? round($currentData['used_traffic'] / pow(1024, 3), 2) : 0;
-        $preExpire    = $currentData['expire'] ? date('Y/m/d', $currentData['expire']) : '—';
-        $text_pre_report = "🔄 کاربر در حال تمدید سرویس است...
-
-🪪 آیدی عددی : <code>$from_id</code>
-🪪 نام کاربری : @$username
-🛍 نام محصول : {$product['name_product']}
-💰 مبلغ تمدید : " . number_format($priceProduct) . " تومان
-👤 نام کاربری پنل : <code>$usernamepanel</code>
-📍 لوکیشن : {$nameloc['Service_location']}
-
-📊 وضعیت فعلی سرویس :
-• حجم کل : {$preLimitGB} گیگ
-• مصرف شده : {$preUsedGB} گیگ
-• باقی‌مانده : {$preRemainGB} گیگ
-• انقضا : $preExpire";
-        sendmessage('1201211766',$text_pre_report, null, 'HTML');
-
-
-    $modifyResult = array('status' => 'Unsuccessful', 'msg' => 'Panel Not Found');
-    $maxRetries = 5;
-    if ($marzban_list_get['type'] == "marzban" || $marzban_list_get['type'] == "x-ui_single") {
-        $date = strtotime("+" . $product['Service_time'] . "day");
-        $newDate = strtotime(date("Y-m-d H:i:s", $date));
-        $renewalVolume = (int)$product['Volume_constraint'] * 1024 * 1024 * 1024;
-        $currentLimit = (int)($currentData['data_limit'] ?? 0);
-        $renewMode = $marzban_list_get['renew_mode'] ?? 'addvolume';
-        if ($renewMode === 'replaceVolume') {
-            $data_limit = $renewalVolume;
-        } else {
-            $data_limit = $currentLimit > 0 ? $currentLimit + $renewalVolume : $renewalVolume;
-        }
-        $datam = array(
-            "expire" => $newDate,
-            "data_limit" => $data_limit
-        );
-        for ($attempt = 1; $attempt <= $maxRetries; $attempt++) {
-            $modifyResult = $ManagePanel->Modifyuser($serviceUsername, $nameloc['Service_location'], $datam);
-            if (is_array($modifyResult) && ($modifyResult['status'] ?? '') === 'successful') {
-                break;
-            }
-            if ($attempt < $maxRetries) {
-                sleep(3);
-            }
-        }
-        if ($renewMode === 'replaceVolume' && is_array($modifyResult) && ($modifyResult['status'] ?? '') === 'successful') {
-            $ManagePanel->ResetUserDataUsage($nameloc['Service_location'], $serviceUsername);
-        }
-    }
-	    if (!is_array($modifyResult) || ($modifyResult['status'] ?? '') !== 'successful') {
-	        $stmt = $pdo->prepare("UPDATE user SET Balance = Balance + :price WHERE id = :id");
-	        $stmt->execute([
-	            ':price' => $priceProduct,
-	            ':id' => $from_id,
-	        ]);
-	        $msgPanel = is_array($modifyResult) ? ($modifyResult['msg'] ?? 'خطای نامشخص پنل') : 'پاسخ نامعتبر از پنل';
-	        $msgPanel = htmlspecialchars((string) $msgPanel, ENT_QUOTES, 'UTF-8');
-	        sendmessage($from_id, "❌ تمدید سرویس در پنل انجام نشد و مبلغ به کیف پول شما برگشت.\n\nلطفا مجدد امتحان کنید", null, 'HTML');
-	        sendmessage($report_admin_id,"⚠️ خطا در تمدید سرویس\n\n👤 یوزر: <code>$from_id</code> @$username\n🖥 پنل: {$nameloc['Service_location']}\n👤 نام کاربری پنل: <code>$usernamepanel</code>\n❌ خطای پنل: <code>$msgPanel</code>", null, 'HTML');
-	        return;
-	    }
-    $keyboardextendfnished = json_encode([
-        'inline_keyboard' => [
-            [
-                ['text' => $textbotlang['users']['stateus']['backlist'], 'callback_data' => "backorder"],
-            ],
-            [
-                ['text' => $textbotlang['users']['stateus']['backservice'], 'callback_data' => "product_" . $usernamepanel],
-            ]
-        ]
-    ]);
-    sendmessage($from_id, $textbotlang['users']['extend']['thanks'], $keyboardextendfnished, 'HTML');
-
-    $pdo->prepare("
-        UPDATE invoice
-        SET `3_gig_notified_at` = NULL,
-            `1_gig_notified_at` = NULL,
-            `5_gig_notified_at` = NULL,
-            notif_3day_at       = NULL,
-            notif_1day_at       = NULL,
-            notif_limited_at    = NULL,
-            notif_expired_at    = NULL,
-            time_sell           = ?,
-            name_product        = ?,
-            price_product       = ?,
-            Volume              = ?,
-            Service_time        = ?
-        WHERE id_invoice = ?
-    ")->execute([
-        time(),
-        $product['name_product'],
-        $product['price_product'],
-        $product['Volume_constraint'],
-        $product['Service_time'],
-        $nameloc['id_invoice']
-    ]);
-
-    $priceproductformat  = number_format($product['price_product']);
-    $balanceformatsell   = number_format(select("user", "Balance", "id", $from_id, "select")['Balance']);
-
-    $beforeLimitGB    = $currentData['data_limit']  ? round($currentData['data_limit']  / pow(1024, 3), 2) : 0;
-    $beforeUsedGB     = $currentData['used_traffic'] ? round($currentData['used_traffic'] / pow(1024, 3), 2) : 0;
-    $beforeRemainGB   = round($remainingVolume / pow(1024, 3), 2);
-    $beforeExpire     = $currentData['expire'] ? date('Y/m/d', $currentData['expire']) : '—';
-    $afterLimitGB     = round($data_limit / pow(1024, 3), 2);
-    $afterExpire      = date('Y/m/d', $newDate);
-
-    $text_report = "⭕️ یک کاربر سرویس خود را تمدید کرد.
-
-اطلاعات کاربر :
-
-🪪 آیدی عددی : <code>$from_id</code>
-🪪 نام کاربری : @$username
-🛍 نام محصول : {$product['name_product']}
-💰 مبلغ تمدید : $priceproductformat تومان
-👤 نام کاربری پنل : <code>$usernamepanel</code>
-💳 موجودی بعد از تمدید : $balanceformatsell تومان
-📍 لوکیشن : {$nameloc['Service_location']}
-
-📊 وضعیت قبل از تمدید :
-• حجم کل : {$beforeLimitGB} گیگ
-• مصرف شده : {$beforeUsedGB} گیگ
-• باقی‌مانده : {$beforeRemainGB} گیگ
-• انقضا : $beforeExpire
-
-✅ وضعیت بعد از تمدید :
-• حجم کل جدید : {$afterLimitGB} گیگ
-• انقضا جدید : $afterExpire";
-        sendmessage('1201211766',$text_report, null, 'HTML');
+	    Editmessagetext($from_id, $message_id, "⏳ در حال انجام فرایند تمدید هستیم، لطفاً چند لحظه صبر کنید...", null);
+	    reservationClearPending((string)$from_id, 'renew', $serviceUsername);
+	    performServiceRenewal($user, $nameloc, $product, $marzban_list_get, $priceProduct);
 } elseif (preg_match('/^confirmdeleteservice_(\w+)$/', $datain, $dataget)) {
     $username = $dataget[1];
     $nameloc = select("invoice", "*", "username", $username, "select");
@@ -2551,8 +2408,7 @@ if($user['trusteduser'] > 0) {
         sendmessage($from_id, $textin, $payment, 'HTML'); 
     }
     step('payment', $from_id);
-} elseif ($user['step'] == "payment" && $datain == "confirmandgetservice" || $datain == "confirmandgetserviceDiscount" || $datain == "confirmandgetservice3") {
-        Editmessagetext($from_id, $message_id, "⏳ سرویس شما در حال ساخت است، لطفاً چند لحظه صبر کنید...", null);
+} elseif ($user['step'] == "payment" && in_array($datain, ["confirmandgetservice", "confirmandgetserviceDiscount", "confirmandgetservice3"], true)) {
     $partsdic = explode("_", $user['Processing_value_four']);
     $stmt = $pdo->prepare("SELECT * FROM product WHERE code_product = :code AND (location = :loc1 OR location = '/all') LIMIT 1");
     $stmt->bindValue(':code', $user['Processing_value_one']);
@@ -2567,186 +2423,29 @@ if($user['trusteduser'] > 0) {
         if($user['trusteduser'] > 0) {        $priceproduct = $info_product['price_product'];}
         else {        $priceproduct = $info_product[$x];}
     }
-    if ($priceproduct > $user['Balance']) {
-        $minimumChargeFormatted = number_format(walletChargeMinimum($user));
-        $confirmRenewKeyboard = json_encode([
-            'inline_keyboard' => [
-                [['text' => '✅ متوجه شدم، ادامه می‌دهم', 'callback_data' => 'confirm_wallet_charge']],
-                [['text' => '🏠 بازگشت به منوی اصلی', 'callback_data' => 'backuser']],
-            ]
-        ]);
-        sendmessage($from_id, "🚨 موجودی حساب کاربری شما کافی نمی‌باشد.\n\n⚠️ <b>توجه:</b>\nبه دلیل محدودیت بانکی، امکان شارژ کیف پول به مبلغ کمتر از <b>{$minimumChargeFormatted} تومان</b> وجود ندارد.\n\nبرای شارژ کیف پول روی دکمه زیر کلیک کنید:", $confirmRenewKeyboard, 'HTML');
-        return;
-    }
-     step('home', $from_id);     
-    $username_ac = $user['Processing_value_tow'];
-    $date = jdate('Y/m/d');
-    $randomString = bin2hex(random_bytes(2));
+    $priceproduct = (int)$priceproduct;
+    $discountCodeUsed = ($datain == "confirmandgetserviceDiscount") ? (string)($partsdic[0] ?? '') : null;
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $user['Processing_value'], "select");
-    $DataUserOut = $ManagePanel->DataUser($marzban_list_get['name_panel'], $username_ac);
-    $random_number = random_int(1000000, 9999999);
-    if (isset ($DataUserOut['username']) || in_array($username_ac, $usernameinvoice)) {
-        $username_ac = $random_number . $username_ac;
-    }
-    if (in_array($randomString, $id_invoice)) {
-        $randomString = $random_number . $randomString;
-    }
-    $sql = "INSERT IGNORE INTO invoice (id_user, id_invoice, username, time_sell, Service_location, name_product, $x, Volume, Service_time, Status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-    $Status = "active";
-    $stmt = $pdo->prepare($sql);
-    $stmt->bindParam(1, $from_id);
-    $stmt->bindParam(2, $randomString);
-    $stmt->bindParam(3, $username_ac, PDO::PARAM_STR);
-    $stmt->bindParam(4, $date);
-    $stmt->bindParam(5, $user['Processing_value'], PDO::PARAM_STR);
-    $stmt->bindParam(6, $info_product['name_product'], PDO::PARAM_STR);
-    if($user['trusteduser'] > 0) {
-    $stmt->bindParam(7, $info_product[$x]);
-    $stmt->bindParam(8, $info_product['Volume_constraint']);
-    }
-    else {
-    $stmt->bindParam(7, $info_product[$x]);
-    $stmt->bindParam(8, $info_product['Volume_constraint']);
-    }
-    $stmt->bindParam(9, $info_product['Service_time']);
-    $stmt->bindParam(10, $Status);
-    $stmt->execute();
-    $date = strtotime("+" . $info_product['Service_time'] . "days");
-    if($user['trusteduser'] > 0) {
-            $datac = array(
-        'expire' => strtotime(date("Y-m-d H:i:s", $date)),
-        'data_limit' => $info_product['Volume_constraint'] * pow(1024, 3),
-    );
-    }else{
-    $datac = array(
-        'expire' => strtotime(date("Y-m-d H:i:s", $date)),
-        'data_limit' => $info_product['Volume_constraint'] * pow(1024, 3),
-    );        
-    }
-    $dataoutput = $ManagePanel->createUser($marzban_list_get['name_panel'], $username_ac, $datac);
-          if ($dataoutput['username'] == null) {
-        $dataoutput['msg'] = json_encode($dataoutput['msg']);
-        sendmessage($from_id, $textbotlang['users']['sell']['ErrorConfig'], $keyboard, 'HTML');
-        $texterros = "
-⭕️ یک کاربر قصد دریافت اکانت داشت که ساخت کانفیگ با خطا مواجه شده و به کاربر کانفیگ داده نشد
-✍️ دلیل خطا : 
-{$dataoutput['msg']}
-آیدی کابر : $from_id
-نام کاربری کاربر : @$username";
-        foreach ($admin_ids as $admin) {
-            sendmessage($admin, $texterros, null, 'HTML');
-        }
-        step('home', $from_id);
+    if (!$marzban_list_get) {
+        sendmessage($from_id, $textbotlang['Admin']['managepanel']['nullpanel'], null, 'HTML');
         return;
     }
-    if ($datain == "confirmandgetserviceDiscount") {
-        $SellDiscountlimit = select("DiscountSell", "*", "codeDiscount", $partsdic[0], "select");
-        $value = intval($SellDiscountlimit['usedDiscount']) + 1;
-        update("DiscountSell", "usedDiscount", $value, "codeDiscount", $partsdic[0]);
-        $text_report = "⭕️ یک کاربر با نام کاربری @$username  و آیدی عددی $from_id از کد تخفیف {$partsdic[0]} استفاده کرد.";
-if (!empty($setting['Channel_Report'])) {
-            sendmessage($setting['Channel_Report'], $text_report, null, 'HTML');
-        }
-    }
-    $affiliatescommission = select("affiliates", "*", null, null, "select");
-    if ($affiliatescommission['status_commission'] == "oncommission" && ($user['affiliates'] !== null || $user['affiliates'] != "0")) {
-        $affiliatescommission = select("affiliates", "*", null, null, "select");
-        $result = ($priceproduct * $affiliatescommission['affiliatespercentage']) / 100;
-        $user_Balance = select("user", "*", "id", $user['affiliates'], "select");
-        //$Balance_prim = $user_Balance['Balance'] + $result;
-        //update("user", "Balance", $Balance_prim, "id", $user['affiliates']);
-        $result = number_format($result);
-        $textadd = "🎁  پرداخت پورسانت 
-    
-مبلغ $result تومان به حساب شما از طرف  زیر مجموعه تان به کیف پول شما واریز گردید";
-        sendmessage($user['affiliates'], $textadd, mainMenuKeyboard($user['affiliates']), 'HTML');
-    }
-    $link_config = "";
-    $text_config = "";
-    $config = "";
-    $configqr = "";
-     $output_config_link = $dataoutput['subscription_url'] ?? '';  
-      if (!empty($output_config_link)) {      
-        $link_config = "<code>$output_config_link</code>";
-    }
-    // if ($marzban_list_get['configManual'] == "onconfig") {
-     if (!empty($dataoutput['configs'])) {          
-        foreach ($dataoutput['configs'] as $configs) {
- $configs = trim($configs);                                                         
-                if (empty($configs)) continue;                                                     
-                $config .= "\n<code>" . htmlspecialchars($configs) . "</code>";                          $configqr .= $configs;
-        }
-        $text_config = $config; 
-    }
-    $Shoppinginfo = json_encode([
-        'inline_keyboard' => [
-            [
-                ['text' => $textbotlang['users']['help']['btninlinebuy'], 'callback_data' => "helpbtn"],
-            ]
-        ]
-    ]);
-    $textcreatuser = "✅ سرویس با موفقیت ایجاد شد
-
-👤 نام کاربری سرویس : <code>$username_ac</code>
-🌿 نام سرویس: {$info_product['name_product']}
-‏🇺🇳 لوکیشن: {$marzban_list_get['name_panel']}
-⏳ مدت زمان: {$info_product['Service_time']}  روز
-🗜 حجم سرویس:  {$info_product['Volume_constraint']} گیگ
-
-لینک اتصال:
-$link_config
-
-🧑‍🦯 شما میتوانید شیوه اتصال را با فشردن دکمه زیر و انتخاب سیستم عامل خود دریافت کنید";
-    // if ($marzban_list_get['sublink'] == "onsublink") {
-      if (!empty($output_config_link)) {
-        $urlimage = "$from_id$randomString.png";
-        $writer = new PngWriter();
-        $qrCode = QrCode::create($output_config_link)
-            ->setEncoding(new Encoding('UTF-8'))
-            ->setErrorCorrectionLevel(ErrorCorrectionLevel::Low)
-            ->setSize(400)
-            ->setMargin(0)
-            ->setRoundBlockSizeMode(RoundBlockSizeMode::Margin);
-        $result = $writer->write($qrCode, null, null);
-        $result->saveToFile($urlimage);
-        telegram('sendphoto', [
-            'chat_id' => $from_id,
-            'photo' => new CURLFile($urlimage),
-            'reply_markup' => $Shoppinginfo,
-            'caption' => $textcreatuser,
-            'parse_mode' => "HTML",
+    if ($priceproduct > (int)$user['Balance']) {
+        reservationCreateAndNotify($user, 'buy', $priceproduct, [
+            'location' => $user['Processing_value'],
+            'code_product' => $user['Processing_value_one'],
+            'username_ac' => $user['Processing_value_tow'],
+            'discount_code' => $discountCodeUsed,
         ]);
-        unlink($urlimage);
-    } else {
-        sendmessage($from_id, $textcreatuser, $Shoppinginfo, 'HTML');
-    }
-    if (!empty($text_config)) {
-        sendmessage($from_id, "🔗 کانفیگ‌های دستی اتصال:\n" . $text_config, null, 'HTML');
-    }
-    sendmessage($from_id, $textbotlang['users']['selectoption'], $keyboard, 'HTML');
- //   $user['trusteduser'] = 1;
-    // Update limit_usertest in the database
- //   update("user", "trusteduser", 1, "id", $from_id);
-    $Balance_prim = $user['Balance'] - $priceproduct;
-    update("user", "Balance", $Balance_prim, "id", $from_id);
-    $user['Balance'] = number_format($user['Balance'], 0);
-    $text_report = " 🛍 خرید جدید
-            
-    ⚙️ یک کاربر اکانت  با نام کانفیگ <code>$username_ac</code> خریداری کرد
-    
-    قیمت محصول : {$info_product[$x]} تومان
-    حجم محصول : {$info_product['Volume_constraint']} 
-    آیدی عددی کاربر : <code>$from_id</code>
-    شماره تلفن کاربر : {$user['number']}
-    موقعیت سرویس کاربر :{$user['Processing_value']}
-    موجودی کاربر : {$user['Balance']} تومان
-    
-        اطلاعات کاربر 👇👇
-        ⚜️ نام کاربری کاربر: @$username";
-if (!empty($setting['Channel_Report'])) {
-        sendmessage($setting['Channel_Report'], $text_report, null, 'HTML');
+        return;
     }
     step('home', $from_id);
+    if (!reservationChargeBalance((string)$from_id, $priceproduct)) {
+        return;
+    }
+    Editmessagetext($from_id, $message_id, "⏳ سرویس شما در حال ساخت است، لطفاً چند لحظه صبر کنید...", null);
+    reservationClearPending((string)$from_id, 'buy');
+    performServicePurchase($user, $marzban_list_get, $info_product, (string)$user['Processing_value_tow'], $priceproduct, $discountCodeUsed);
 } elseif ($datain == "aptdc") {
     sendmessage($from_id, $textbotlang['users']['Discount']['getcodesell'], $backuser, 'HTML');
     step('getcodesellDiscount', $from_id);
@@ -3256,6 +2955,7 @@ if ($user['step'] == "getvcodeuser") {
     $dateacc = date('Y/m/d h:i:s');
     $randomString = bin2hex(random_bytes(5));
     insertPaymentReport($from_id, $randomString, $dateacc, $USD, "paid", "perfectmoney");
+    processPendingReservation($from_id);
 }
 if (preg_match('/kossher/', $datain, $dataget)) {
     sendmessage($from_id, $textbotlang['users']['Balance']['Send-receipt2'], $keyboard, 'HTML');
@@ -3297,6 +2997,7 @@ if (preg_match('/Confirmpay_user_(\w+)_(\w+)/', $datain, $dataget)) {
 if (!empty($setting['Channel_Report'])) {
             sendmessage($setting['Channel_Report'], $text_report, null, 'HTML');
         }
+        processPendingReservation($Payment_report['id_user']);
     } elseif ($StatusPayment['payment_status'] == "expired") {
         telegram('answerCallbackQuery', array(
             'callback_query_id' => $callback_query_id,
@@ -3409,11 +3110,12 @@ if (!empty($setting['Channel_Report'])) {
                 'caption' => $adminCaption,
                 'parse_mode' => "HTML",
             ]);
-            sendmessage($from_id, "💎 کاربر گرامی مبلغ {$Processing_value} تومان به کیف پول شما واریز گردید و رسید شما به‌صورت خودکار تایید شد.\n\n🛒 کد پیگیری شما: {$randomString}\n\n🚨 اکنون لازم است بار دیگر از طریق منوی خرید سرویس اشتراک خود را انتخاب کنید", mainMenuKeyboard($from_id), 'HTML');
+            sendmessage($from_id, "💎 کاربر گرامی مبلغ {$Processing_value} تومان به کیف پول شما واریز گردید و رسید شما به‌صورت خودکار تایید شد.\n\n🛒 کد پیگیری شما: {$randomString}", mainMenuKeyboard($from_id), 'HTML');
             if (!empty($setting['Channel_Report'])) {
                 sendmessage($setting['Channel_Report'], "🤖 یک رسید کارت به کارت به‌صورت خودکار تایید شد.\n\n👤 کاربر: <code>$from_id</code>\n🛒 کد پیگیری: <code>$randomString</code>\n💰 مبلغ: {$Processing_value} تومان", null, 'HTML');
             }
             step('home', $from_id);
+            processPendingReservation($from_id);
             return;
         }
     }
@@ -3478,6 +3180,7 @@ if ($datain == "Discount") {
     number_format($get_codesql['price']);
     $text_balance_code = "کد هدیه با موفقیت ثبت شد و به موجودی شما مبلغ {$get_codesql['price']} تومان اضافه گردید. 🥳";
     sendmessage($from_id, $text_balance_code, $keyboard, 'HTML');
+    processPendingReservation($from_id);
     $stmt = $pdo->prepare("INSERT INTO Giftcodeconsumed (id_user, code) VALUES (?, ?)");
     $stmt->bindParam(1, $from_id);
     $stmt->bindParam(2, $text, PDO::PARAM_STR);
@@ -4891,9 +4594,7 @@ if (preg_match('/Confirm_pay_(\w+)/', $datain, $dataget)) {
     sendmessage($from_id, $textconfrom, null, 'HTML');
     sendmessage($Payment_report['id_user'], "💎 کاربر گرامی مبلغ {$Payment_report['price']} تومان به کیف پول شما واریز گردید با تشکر از پرداخت شما.
             
-            🛒 کد پیگیری شما: {$Payment_report['id_order']}
-
-🚨 اکنون لازم است بار دیگر از طریق منوی خرید سرویس اشتراک خود را انتخاب کنید", mainMenuKeyboard($Payment_report['id_user']), 'HTML');
+            🛒 کد پیگیری شما: {$Payment_report['id_order']}", mainMenuKeyboard($Payment_report['id_user']), 'HTML');
     // Update limit_usertest in the database
     $text_report = "📣 یک ادمین رسید پرداخت کارت به کارت را تایید کرد.
     
@@ -4904,6 +4605,7 @@ if (preg_match('/Confirm_pay_(\w+)/', $datain, $dataget)) {
 if (!empty($setting['Channel_Report'])) {
         sendmessage($setting['Channel_Report'], $text_report, null, 'HTML');
     }
+    processPendingReservation($Payment_report['id_user']);
 }
 #-------------------------#
 if (preg_match('/reject_pay_(\w+)/', $datain, $datagetr)) {
@@ -5191,6 +4893,7 @@ if ($text == "⬆️️️ افزایش موجودی کاربر") {
     $textadd = "💎 کاربر عزیز مبلغ $text تومان به موجودی کیف پول تان اضافه گردید.";
     sendmessage($user['Processing_value'], $textadd, mainMenuKeyboard($user['Processing_value']), 'HTML');
     step('home', $from_id);
+    processPendingReservation($user['Processing_value']);
 }
 #-------------------------#
 if ($text == "⬇️ کم کردن موجودی") {

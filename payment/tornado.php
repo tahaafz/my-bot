@@ -117,6 +117,13 @@ try {
     error_log('Tronado webhook: credited_toman update skipped: ' . $e->getMessage());
 }
 
+// --- Reservation: auto-run the user's last unpaid purchase/renewal choice ---
+try {
+    require_once __DIR__ . '/../reservation.php';
+} catch (Throwable $e) {
+    error_log('Tronado webhook: reservation load failed: ' . $e->getMessage());
+}
+
 // --- Notify user ---
 $creditFmt = number_format($creditToman);
 sendmessage(
@@ -143,4 +150,16 @@ if (!empty($setting['Channel_Report'])) {
     sendmessage($setting['Channel_Report'], $text_report, null, 'HTML');
 }
 
+// --- Auto-run the user's reserved purchase/renewal, if any ---
 echo 'ok';
+if (function_exists('fastcgi_finish_request')) {
+    fastcgi_finish_request();
+}
+ignore_user_abort(true);
+try {
+    if (function_exists('processPendingReservation')) {
+        processPendingReservation($Payment_report['id_user']);
+    }
+} catch (Throwable $e) {
+    error_log('Tronado webhook: reservation processing failed: ' . $e->getMessage());
+}

@@ -1,8 +1,14 @@
 <?php
+// آدرس Bot API؛ در محیط تست با متغیر محیطی TELEGRAM_API_BASE به سرور ساختگی اشاره می‌کند
+function telegramApiBase(): string
+{
+    $base = getenv('TELEGRAM_API_BASE');
+    return rtrim($base !== false && $base !== '' ? $base : 'https://api.telegram.org', '/');
+}
 function telegram($method, $datas = [])
 {
     global $APIKEY;
-    $url = "https://api.telegram.org/bot" . $APIKEY . "/" . $method;
+    $url = telegramApiBase() . "/bot" . $APIKEY . "/" . $method;
     $ch = curl_init();
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
