@@ -723,6 +723,21 @@ scenario('29. Buttons get colors: green to confirm, red to delete, blue to pick'
     check(($st['extend_svc1032'] ?? null) === 'success' && ($st['changelink_svc1032'] ?? null) === 'danger' && ($st['subscriptionurl_svc1032'] ?? null) === 'primary', 'service screen: renew green, revoke red, link blue', $st);
 });
 
+scenario('30. Cron warnings carry a "renew this service" button that opens its renewal', function () {
+    seedUser('1033', 0);
+    seedService('1033', 'svc1033', 10);
+    setPanelUser('svc1033', ['used_traffic' => 10 * 1024 ** 3 - 300 * 1024 ** 2, 'expire' => time() + 20 * 86400]);
+    mark();
+    $out = runCron();
+    $c = calls('1033');
+    $b = buttons($c);
+    check(anyText($c, 'هشدار حجم') && in_array('extend_svc1033', $b, true) && in_array('product_svc1033', $b, true), 'low-volume warning has renew and info buttons', [texts($c), $b, $out]);
+    check(!anyText($c, 'از منوی تمدید'), 'text points at the button, not the menu', texts($c));
+    mark();
+    callback('1033', 'extend_svc1033');
+    check(in_array('serviceextendselect_p1', buttons(calls('1033')), true), 'tapping it opens the renewal list for that service', buttons(calls('1033')));
+});
+
 // ---------------------------------------------------------------------------
 $failed = array_filter($results, fn($r) => !$r[1]);
 echo "\n" . (count($results) - count($failed)) . " passed, " . count($failed) . " failed\n";

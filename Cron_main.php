@@ -63,6 +63,17 @@ const BYTES_500M =   524_288_000;   // 500 MB
 // ═══════════════════════════════════════════════════════════════
 //  تابع لاگ
 // ═══════════════════════════════════════════════════════════════
+// دکمه‌های زیر پیام‌های هشدار: مستقیم به تمدید همان سرویس
+function serviceRenewKeyboard(string $username): string
+{
+    return json_encode([
+        'inline_keyboard' => [
+            [['text' => "🔄 تمدید همین سرویس", 'callback_data' => "extend_" . $username]],
+            [['text' => "📋 اطلاعات سرویس", 'callback_data' => "product_" . $username]],
+        ],
+    ]);
+}
+
 function cron_log(string $msg, array $ctx = []): void
 {
     $line = '[' . date('Y-m-d H:i:s') . '] ' . $msg;
@@ -301,8 +312,8 @@ foreach ($byPanel as $panelName => $invoices) {
                                 "⚠️ <b>هشدار حجم سرویس</b>\n\n" .
                                 "کمتر از <b>۵۰۰ مگابایت</b> از حجم سرویس شما باقی مانده است.\n\n" .
                                 "👤 نام کاربری: <code>$uname</code>\n\n" .
-                                "🔄 برای جلوگیری از قطعی سرویس از منوی تمدید اقدام کنید.",
-                                mainMenuKeyboard($userId), 'HTML'
+                                "🔄 برای جلوگیری از قطعی سرویس، دکمه «تمدید همین سرویس» را بزنید.",
+                                serviceRenewKeyboard($uname), 'HTML'
                             );
                         }
 
@@ -320,8 +331,8 @@ foreach ($byPanel as $panelName => $invoices) {
                                 "⚠️ <b>هشدار حجم سرویس</b>\n\n" .
                                 "کمتر از <b>۱ گیگابایت</b> از حجم سرویس شما باقی مانده است.\n\n" .
                                 "👤 نام کاربری: <code>$uname</code>\n\n" .
-                                "🔄 برای جلوگیری از قطعی سرویس از منوی تمدید اقدام کنید.",
-                                mainMenuKeyboard($userId), 'HTML'
+                                "🔄 برای جلوگیری از قطعی سرویس، دکمه «تمدید همین سرویس» را بزنید.",
+                                serviceRenewKeyboard($uname), 'HTML'
                             );
                         }
 
@@ -337,8 +348,8 @@ foreach ($byPanel as $panelName => $invoices) {
                                 "⚠️ <b>هشدار حجم سرویس</b>\n\n" .
                                 "کمتر از <b>۳ گیگابایت</b> از حجم سرویس شما باقی مانده است.\n\n" .
                                 "👤 نام کاربری: <code>$uname</code>\n\n" .
-                                "🔄 برای جلوگیری از قطعی سرویس از منوی تمدید اقدام کنید.",
-                                mainMenuKeyboard($userId), 'HTML'
+                                "🔄 برای جلوگیری از قطعی سرویس، دکمه «تمدید همین سرویس» را بزنید.",
+                                serviceRenewKeyboard($uname), 'HTML'
                             );
                         }
                     }
@@ -363,8 +374,8 @@ foreach ($byPanel as $panelName => $invoices) {
                         sendmessage($userId,
                             "🚫 <b>حجم سرویس شما به اتمام رسید</b>\n\n" .
                             "👤 نام کاربری: <code>$uname</code>\n\n" .
-                            "🔄 برای ادامه استفاده از منوی تمدید سرویس اقدام کنید.",
-                            mainMenuKeyboard($userId), 'HTML'
+                            "🔄 برای ادامه استفاده، دکمه «تمدید همین سرویس» را بزنید.",
+                            serviceRenewKeyboard($uname), 'HTML'
                         );
                     }
 
@@ -429,8 +440,8 @@ foreach ($byPanel as $panelName => $invoices) {
                             sendmessage($userId,
                                 "🔴 <b>سرویس شما منقضی شده است</b>\n\n" .
                                 "👤 نام کاربری: <code>$uname</code>\n\n" .
-                                "🔄 برای جلوگیری از حذف دائمی، از منوی تمدید سرویس اقدام کنید.",
-                                mainMenuKeyboard($userId), 'HTML'
+                                "🔄 برای جلوگیری از حذف دائمی، دکمه «تمدید همین سرویس» را بزنید.",
+                                serviceRenewKeyboard($uname), 'HTML'
                             );
                         }
                     }
@@ -469,8 +480,8 @@ foreach ($byPanel as $panelName => $invoices) {
                             "⚠️ <b>هشدار زمان سرویس</b>\n\n" .
                             "کمتر از <b>۱ روز</b> به پایان زمان سرویس شما مانده است.\n\n" .
                             "👤 نام کاربری: <code>$uname</code>\n\n" .
-                            "🔄 از منوی تمدید سرویس اقدام کنید.",
-                            mainMenuKeyboard($userId), 'HTML'
+                            "🔄 برای تمدید، دکمه «تمدید همین سرویس» را بزنید.",
+                            serviceRenewKeyboard($uname), 'HTML'
                         );
                     }
 
@@ -486,8 +497,8 @@ foreach ($byPanel as $panelName => $invoices) {
                             "⚠️ <b>هشدار زمان سرویس</b>\n\n" .
                             "کمتر از <b>۳ روز</b> به پایان زمان سرویس شما مانده است.\n\n" .
                             "👤 نام کاربری: <code>$uname</code>\n\n" .
-                            "🔄 از منوی تمدید سرویس اقدام کنید.",
-                            mainMenuKeyboard($userId), 'HTML'
+                            "🔄 برای تمدید، دکمه «تمدید همین سرویس» را بزنید.",
+                            serviceRenewKeyboard($uname), 'HTML'
                         );
                     }
                 }

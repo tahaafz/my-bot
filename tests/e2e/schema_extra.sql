@@ -20,7 +20,11 @@ ALTER TABLE invoice
   ADD COLUMN notif_expired_at DATETIME NULL,
   ADD COLUMN deleted_at DATETIME NULL,
   ADD COLUMN live_check_locked_at DATETIME NULL,
-  ADD COLUMN live_check_last_at DATETIME NULL;
+  ADD COLUMN live_check_last_at DATETIME NULL,
+  ADD COLUMN live_volume INT NULL,
+  ADD COLUMN live_volume_updated_at DATETIME NULL,
+  ADD COLUMN live_duration INT NULL,
+  ADD COLUMN live_duration_updated_at DATETIME NULL;
 ALTER TABLE Payment_report ADD COLUMN credited_toman BIGINT NULL;
 
 -- exists in production but not in install/table.php
