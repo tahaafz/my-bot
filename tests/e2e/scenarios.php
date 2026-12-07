@@ -628,6 +628,26 @@ scenario('24. Wallet top-up from the low-balance message uses the shortfall when
     check((int)user('1026')['Processing_value'] === 200000 && user('1026')['step'] === 'get_step_payment', 'renewal shortfall used the same way', [user('1026')['Processing_value'], user('1026')['step']]);
 });
 
+scenario('25. Multi-month plans: duration is asked first, then only that duration\'s plans are shown', function () {
+    seedUser('1027', 0);
+    mark();
+    callback('1027', 'location_TestPanel');
+    check(buttons(calls('1027')) === ['prodcutservice_p1', 'backuser'], 'only one duration: product list shown directly', buttons(calls('1027')));
+
+    q("INSERT INTO product (code_product, name_product, price_product, Volume_constraint, Location, Service_time) VALUES ('p90', 'Plan90', 540000, 90, '/all', 90), ('p180', 'Plan180', 960000, 180, 'TestPanel', 180), ('px', 'OtherPanel', 1, 1, 'Other', 60)");
+    mark();
+    callback('1027', 'location_TestPanel');
+    $c = calls('1027');
+    check(buttons($c) === ['sellduration_30', 'sellduration_90', 'sellduration_180', 'backuser'] && anyText($c, 'مدت اشتراک'), 'asks for duration with the durations this server has', [texts($c), buttons($c)]);
+    check(anyText($c, '') && in_array('سه ماهه (۱۰٪ تخفیف 🔥)', array_merge(...array_map(fn($x) => array_column(array_merge(...(json_decode((string)($x['params']['reply_markup'] ?? ''), true)['inline_keyboard'] ?? [[]])), 'text'), $c)), true), '3-month button shows the 10% discount label');
+    mark();
+    callback('1027', 'sellduration_90');
+    check(buttons(calls('1027')) === ['prodcutservice_p90', 'location_TestPanel', 'backuser'], '3-month: only the 90-day plan, with a back-to-durations button', buttons(calls('1027')));
+    mark();
+    callback('1027', 'prodcutservice_p90');
+    check(anyText(calls('1027'), 'Plan90') && user('1027')['step'] === 'payment', 'picking it opens the normal invoice', [texts(calls('1027')), user('1027')['step']]);
+});
+
 // ---------------------------------------------------------------------------
 $failed = array_filter($results, fn($r) => !$r[1]);
 echo "\n" . (count($results) - count($failed)) . " passed, " . count($failed) . " failed\n";

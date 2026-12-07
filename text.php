@@ -26,6 +26,12 @@ $textbotlang['users']['Balance']['amount_expired'] = "⛔️ مبلغ شارژ �
 $textbotlang['users']['sell']['service_sell'] = "🛍 اشتراک های خریداری شده توسط شما
     ⚜️برای مشاهده اطلاعات روی نام کاربری کلیک کنید";
 $textbotlang['users']['sell']['Service-select'] = "🛒 لوکیشن دریافت شد سرویسی که میخواهید خریداری کنید را انتخاب نمایید.";
+$textbotlang['users']['sell']['duration-select'] = "🕔 مدت اشتراک مورد نظر خود را انتخاب کنید.";
+$textbotlang['users']['sell']['duration-labels'] = [
+    30 => "یک ماهه",
+    90 => "سه ماهه (۱۰٪ تخفیف 🔥)",
+    180 => "شش ماهه (۲۰٪ تخفیف 🔥)",
+];
 $textbotlang['users']['sell']['Service-Location'] = "❌ خطا 
         📝 موقعیت سرویس نامعتبر است";
 $textbotlang['users']['sell']['error-product'] = "❌ خطا 

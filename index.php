@@ -667,6 +667,56 @@ function revertAutoApprovedCartPayment(string $orderId): array
     ];
 }
 
+// مدت‌های اشتراک (بر حسب روز) که برای یک سرور محصول دارند، از کوتاه به بلند
+function sellDurationsForLocation(string $location): array
+{
+    global $pdo;
+    $stmt = $pdo->prepare("SELECT DISTINCT CAST(Service_time AS UNSIGNED) AS days FROM product WHERE Location = :location OR Location = '/all' ORDER BY days");
+    $stmt->execute([':location' => $location]);
+    return array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+}
+
+function sellDurationLabel(int $days): string
+{
+    global $textbotlang;
+    return $textbotlang['users']['sell']['duration-labels'][$days] ?? ($days . " روزه");
+}
+
+function sellDurationKeyboard(array $durations): string
+{
+    $keyboard = ['inline_keyboard' => []];
+    foreach ($durations as $days) {
+        $keyboard['inline_keyboard'][] = [['text' => sellDurationLabel((int)$days), 'callback_data' => "sellduration_" . (int)$days]];
+    }
+    $keyboard['inline_keyboard'][] = [['text' => "🏠 بازگشت به منوی اصلی", 'callback_data' => "backuser"]];
+    return json_encode($keyboard);
+}
+
+// فهرست محصولات یک سرور؛ با $days فقط محصولات همان مدت
+function sellProductKeyboard(string $location, array $panellist, ?int $days): string
+{
+    global $pdo;
+    $sql = "SELECT * FROM product WHERE (Location = :location OR Location = '/all')";
+    $params = [':location' => $location];
+    if ($days !== null) {
+        $sql .= " AND CAST(Service_time AS UNSIGNED) = :days";
+        $params[':days'] = $days;
+    }
+    $sql .= " ORDER BY CAST(Service_time AS UNSIGNED), CAST(price_product AS UNSIGNED), id";
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
+    $prefix = ($panellist['MethodUsername'] ?? '') == "نام کاربری دلخواه" ? "prodcutservices_" : "prodcutservice_";
+    $keyboard = ['inline_keyboard' => []];
+    while ($result = $stmt->fetch(PDO::FETCH_ASSOC)) {
+        $keyboard['inline_keyboard'][] = [['text' => $result['name_product'], 'callback_data' => $prefix . $result['code_product']]];
+    }
+    if ($days !== null && count(sellDurationsForLocation($location)) > 1) {
+        $keyboard['inline_keyboard'][] = [['text' => "🔙 انتخاب مدت دیگر", 'callback_data' => "location_" . $location]];
+    }
+    $keyboard['inline_keyboard'][] = [['text' => "🏠 بازگشت به منوی اصلی", 'callback_data' => "backuser"]];
+    return json_encode($keyboard);
+}
+
 set_error_handler("customErrorHandler");
 #---------channel--------------#
 $tch = '';
@@ -1559,7 +1609,7 @@ telegram('sendMessage', [
         update("user", "Processing_value", $username, "id", $from_id);
     }
     $location = $nameloc['Service_location'];
-    $stmt = $pdo->prepare("SELECT * FROM product WHERE (Location = :location OR Location = '/all')");
+    $stmt = $pdo->prepare("SELECT * FROM product WHERE (Location = :location OR Location = '/all') ORDER BY CAST(Service_time AS UNSIGNED), CAST(price_product AS UNSIGNED), id");
     $stmt->bindParam(':location', $location, PDO::PARAM_STR);
     $stmt->execute();
     $productextend = ['inline_keyboard' => []];
@@ -2406,44 +2456,21 @@ if ($text == $datatextbot['text_sell']) {
         return;
     }
     update("user", "Processing_value", $location, "id", $from_id);
-    $stmt = $pdo->prepare("SELECT * FROM product WHERE Location = :location OR Location = '/all'");
-    $stmt->bindParam(':location', $location, PDO::PARAM_STR);
-    $stmt->execute();
-    $product = ['inline_keyboard' => []];
-    /////////
-    if($user['trusteduser'] > 0) {
-    while ($result = $stmt->fetch(PDO::FETCH_ASSOC)) {
-        if ($panellist['MethodUsername'] == "نام کاربری دلخواه") {
-            $product['inline_keyboard'][] = [
-                ['text' => $result['name_product'], 'callback_data' => "prodcutservices_" . $result['code_product']]
-            ];
-        } else {
-            $product['inline_keyboard'][] = [
-                ['text' => $result['name_product'], 'callback_data' => "prodcutservice_{$result['code_product']}"]
-            ];
-        }
-    }        
+    // اگر برای این سرور محصول با مدت‌های مختلف هست، اول مدت اشتراک پرسیده می‌شود
+    $durations = sellDurationsForLocation($location);
+    if (count($durations) > 1) {
+        Editmessagetext($from_id, $message_id, $textbotlang['users']['sell']['duration-select'], sellDurationKeyboard($durations));
+        return;
     }
-    /////////
-    else{
-    while ($result = $stmt->fetch(PDO::FETCH_ASSOC)) {
-        if ($panellist['MethodUsername'] == "نام کاربری دلخواه") {
-            $product['inline_keyboard'][] = [
-                ['text' => $result['name_product'], 'callback_data' => "prodcutservices_" . $result['code_product']]
-            ];
-        } else {
-            $product['inline_keyboard'][] = [
-                ['text' => $result['name_product'], 'callback_data' => "prodcutservice_{$result['code_product']}"]
-            ];
-        }
+    Editmessagetext($from_id, $message_id, $textbotlang['users']['sell']['Service-select'], sellProductKeyboard($location, $panellist, null));
+} elseif (preg_match('/^sellduration_(\d+)$/', $datain, $dataget)) {
+    $location = (string)$user['Processing_value'];
+    $panellist = select("marzban_panel", "*", "name_panel", $location, "select");
+    if (!$panellist || (int)($panellist['status'] ?? 1) !== 1 || ($panellist['sell_enabled'] ?? '1') !== '1') {
+        sendmessage($from_id, $textbotlang['Admin']['managepanel']['nullpanel'], null, 'HTML');
+        return;
     }
-    }
-    $product['inline_keyboard'][] = [
-        ['text' => "🏠 بازگشت به منوی اصلی", 'callback_data' => "backuser"]
-    ];
-
-    $json_list_product_list = json_encode($product);
-    Editmessagetext($from_id, $message_id, $textbotlang['users']['sell']['Service-select'], $json_list_product_list);
+    Editmessagetext($from_id, $message_id, $textbotlang['users']['sell']['Service-select'], sellProductKeyboard($location, $panellist, (int)$dataget[1]));
 } elseif (preg_match('/^prodcutservices_(.*)/', $datain, $dataget)) {
     $prodcut = $dataget[1];
     update("user", "Processing_value_one", $prodcut, "id", $from_id);
