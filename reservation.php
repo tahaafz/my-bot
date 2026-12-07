@@ -102,7 +102,7 @@ function reservationCreateAndNotify(array $userRow, string $type, int $price, ar
     $minimumChargeFormatted = number_format(function_exists('walletChargeMinimum') ? walletChargeMinimum($userRow) : 150000);
     $confirmRenewKeyboard = json_encode([
         'inline_keyboard' => [
-            [['text' => '✅ متوجه شدم، ادامه می‌دهم', 'callback_data' => 'confirm_wallet_charge']],
+            [['text' => '✅ متوجه شدم، ادامه می‌دهم', 'callback_data' => 'confirm_wallet_charge_order']],
             [['text' => '🏠 بازگشت به منوی اصلی', 'callback_data' => 'backuser']],
         ]
     ]);

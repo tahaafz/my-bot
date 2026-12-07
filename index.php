@@ -671,8 +671,25 @@ set_error_handler("customErrorHandler");
 #---------channel--------------#
 $tch = '';
 if (isset ($channels['link']) && $from_id != 0) {
-    $response = json_decode(file_get_contents(telegramApiBase() . '/bot' . $APIKEY . "/getChatMember?chat_id=@{$channels['link']}&user_id=$from_id"));
-    $tch = $response->result->status;
+    // بررسی عضویت با سقف زمانی کوتاه؛ اگر تلگرام جواب نداد کاربر معطل یا مسدود نمی‌شود
+    $chMember = curl_init(telegramApiBase() . '/bot' . $APIKEY . '/getChatMember?' . http_build_query([
+        'chat_id' => '@' . $channels['link'],
+        'user_id' => $from_id,
+    ]));
+    curl_setopt_array($chMember, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 3,
+        CURLOPT_TIMEOUT => 5,
+    ]);
+    $response = json_decode((string)curl_exec($chMember));
+    curl_close($chMember);
+    if (is_object($response) && !empty($response->ok) && isset($response->result->status)) {
+        $tch = $response->result->status;
+    } elseif (is_object($response) && isset($response->ok) && $response->ok === false) {
+        $tch = 'left';
+    } else {
+        $tch = 'member';
+    }
 }
 if ($user['username'] == "none" || $user['username'] == null) {
     update("user", "username", $username, "id", $from_id);
@@ -2628,6 +2645,22 @@ if (preg_match('/^cancel_deferred_(\d+)$/', $datain, $deferredMatch)) {
     return;
 }
 #-------------------[ text_Add_Balance ]---------------------#
+// شارژ از پیام «موجودی کافی نیست»: اگر کسری موجودی از حداقل شارژ کمتر نیست، همان کسری بدون پرسیدن مبلغ شارژ می‌شود
+if ($datain == "confirm_wallet_charge_order") {
+    try {
+        $pendingOrder = reservationPendingForUser((string)$from_id);
+    } catch (Throwable $e) {
+        $pendingOrder = null;
+    }
+    $shortfall = $pendingOrder ? (int)$pendingOrder['price'] - (int)$user['Balance'] : 0;
+    if ($shortfall >= walletChargeMinimum($user) && $shortfall <= 3000000) {
+        update("user", "Processing_value", $shortfall, "id", $from_id);
+        sendmessage($from_id, $textbotlang['users']['Balance']['selectPatment'], $step_payment, 'HTML');
+        step('get_step_payment', $from_id);
+        return;
+    }
+    $datain = "confirm_wallet_charge";
+}
 if ($datain == "confirm_wallet_charge") {
     $mehrab = number_format($user['Balance']);
     $minimumChargeFormatted = number_format(walletChargeMinimum($user));

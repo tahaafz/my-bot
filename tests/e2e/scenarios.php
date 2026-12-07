@@ -597,6 +597,37 @@ scenario('23. Finished service on replace-volume panel renews normally; queued s
     check(anyText($c, 'از قبل یک تمدید در صف دارد') && !in_array('confirmserivce-p1', buttons($c), true) && !in_array('confirmdeferred-p1', buttons($c), true), 'already queued: info only, no renew buttons', [texts($c), buttons($c)]);
 });
 
+scenario('24. Wallet top-up from the low-balance message uses the shortfall when it is at least 150,000', function () {
+    seedUser('1024', 0);
+    startPurchase('1024');
+    mark();
+    callback('1024', 'confirmandgetservice');
+    check(in_array('confirm_wallet_charge_order', buttons(calls('1024')), true), 'low-balance message button leads to the order top-up');
+    mark();
+    callback('1024', 'confirm_wallet_charge_order');
+    $c = calls('1024');
+    $u = user('1024');
+    check(anyText($c, 'روش پرداخت') && !anyText($c, 'چه مبلغی'), 'goes straight to payment methods, no amount question', texts($c));
+    check((int)$u['Processing_value'] === 200000 && $u['step'] === 'get_step_payment', 'amount set to the 200,000 shortfall', [$u['Processing_value'], $u['step']]);
+
+    seedUser('1025', 100000);
+    startPurchase('1025');
+    callback('1025', 'confirmandgetservice');
+    mark();
+    callback('1025', 'confirm_wallet_charge_order');
+    $c = calls('1025');
+    check(anyText($c, 'چه مبلغی می‌خواهید شارژ کنید') && anyText($c, '150,000'), 'shortfall of 100,000 still asks for an amount (minimum 150,000)', texts($c));
+    check(user('1025')['step'] === 'getprice', 'waiting for the typed amount', user('1025')['step']);
+
+    seedUser('1026', 0);
+    seedService('1026', 'svc1026');
+    callback('1026', 'extend_svc1026');
+    callback('1026', 'serviceextendselect_p1');
+    callback('1026', 'confirmserivce-p1');
+    callback('1026', 'confirm_wallet_charge_order');
+    check((int)user('1026')['Processing_value'] === 200000 && user('1026')['step'] === 'get_step_payment', 'renewal shortfall used the same way', [user('1026')['Processing_value'], user('1026')['step']]);
+});
+
 // ---------------------------------------------------------------------------
 $failed = array_filter($results, fn($r) => !$r[1]);
 echo "\n" . (count($results) - count($failed)) . " passed, " . count($failed) . " failed\n";
