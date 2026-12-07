@@ -52,6 +52,7 @@ function resetWorld(): void
     file_put_contents($PANEL_STATE, '{}');
     @unlink($PANEL_STATE . '.fail');
     @unlink($PANEL_STATE . '.down');
+    clearRenewalsHeartbeat();
     try { $pdo->exec("DELETE FROM processed_updates"); } catch (Throwable $e) {}
     @unlink($PANEL_STATE . '.lose_create');
     $pdo->exec("UPDATE setting SET Bot_Status = 'on', roll_Status = 'off', get_number = 'off', NotUser = 'onnotuser', Channel_Report = NULL");
@@ -95,6 +96,19 @@ function runCron(): string
 {
     global $W;
     return (string)shell_exec('cd ' . escapeshellarg("$W/x/bot") . ' && php Cron_main.php 2>&1');
+}
+
+function runRenewalsCron(): string
+{
+    global $W;
+    return (string)shell_exec('cd ' . escapeshellarg("$W/x/bot") . ' && php cron_renewals.php 2>&1');
+}
+
+function clearRenewalsHeartbeat(): void
+{
+    foreach (glob(sys_get_temp_dir() . '/bot_cron_renewals_*.beat') ?: [] as $f) {
+        @unlink($f);
+    }
 }
 
 function deferredRow(string $userId): ?array
@@ -958,6 +972,32 @@ scenario('39. A service missing on the panel does not pause the other renewals o
     setPanelUser('svc1048', ['used_traffic' => 10 * 1024 ** 3]);
     runCron();
     check(deferredRow('1048')['status'] === 'done', '"user not found" is a real answer, not an outage: the next renewal still applied', deferredRow('1048'));
+});
+
+scenario('40. Renewals and purchase retries run in their own cron; Cron_main takes over only if that cron stops', function () {
+    global $PANEL_STATE;
+    seedUser('1049', 500000);
+    startPurchase('1049');
+    touch($PANEL_STATE . '.fail');
+    callback('1049', 'confirmandgetservice');
+    $retry = fn() => one("SELECT status FROM reservation WHERE id_user = '1049' AND type = 'buy_retry'")['status'] ?? null;
+    check($retry() === 'queued', 'purchase queued while the panel fails');
+    $out = runRenewalsCron();
+    check($retry() === 'queued' && trim($out) === '', 'cron_renewals runs cleanly', $out);
+    unlink($PANEL_STATE . '.fail');
+    runCron();
+    check($retry() === 'queued', 'Cron_main leaves it to cron_renewals while that cron is running');
+    runRenewalsCron();
+    check($retry() === 'done', 'cron_renewals builds it');
+    seedUser('1050', 500000);
+    startPurchase('1050');
+    touch($PANEL_STATE . '.fail');
+    callback('1050', 'confirmandgetservice');
+    unlink($PANEL_STATE . '.fail');
+    clearRenewalsHeartbeat();
+    runCron();
+    check((one("SELECT status FROM reservation WHERE id_user = '1050' AND type = 'buy_retry'")['status'] ?? null) === 'done', 'cron_renewals not running: Cron_main does it instead');
+    clearRenewalsHeartbeat();
 });
 
 // ---------------------------------------------------------------------------

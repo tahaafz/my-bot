@@ -1206,3 +1206,61 @@ function deferredRenewalCancelForService(string $userId, string $serviceUsername
     }
     return $refunded;
 }
+
+// ---------------------------------------------------------------------------
+// کرون تمدید و خرید (cron_renewals.php) جدا از کرون بررسی حجم و زمان (Cron_main.php) اجرا می‌شود.
+// اگر cron_renewals.php چند دقیقه اجرا نشده باشد (مثلاً هنوز در cPanel اضافه نشده)، Cron_main.php کارش را انجام می‌دهد.
+// ---------------------------------------------------------------------------
+const CRON_RENEWALS_STALE_SECONDS = 300;
+
+function cronRenewalsLockPath(): string
+{
+    return sys_get_temp_dir() . '/bot_cron_renewals_' . md5(__DIR__) . '.lock';
+}
+
+function cronRenewalsHeartbeatPath(): string
+{
+    return sys_get_temp_dir() . '/bot_cron_renewals_' . md5(__DIR__) . '.beat';
+}
+
+function cronRenewalsIsRunningRegularly(): bool
+{
+    $path = cronRenewalsHeartbeatPath();
+    clearstatcache(true, $path);
+    return is_file($path) && time() - (int)filemtime($path) < CRON_RENEWALS_STALE_SECONDS;
+}
+
+// قفل کرون تمدید را می‌گیرد؛ اگر اجرای دیگری در حال کار باشد null برمی‌گرداند
+function cronRenewalsAcquireLock()
+{
+    $lock = @fopen(cronRenewalsLockPath(), 'c');
+    if (!$lock) {
+        return true; // اگر فایل قفل ساخته نشد، کار متوقف نمی‌شود (ردیف‌ها خودشان قفل اتمیک دارند)
+    }
+    return flock($lock, LOCK_EX | LOCK_NB) ? $lock : null;
+}
+
+function runRenewalJobs(int $deferredBudget, int $purchaseBudget): void
+{
+    $log = function (string $msg): void {
+        @error_log('[' . date('Y-m-d H:i:s') . '] ' . $msg . PHP_EOL, 3, ini_get('error_log'));
+    };
+    // تمدیدهای در صف (پایان دوره و تمدیدهایی که به خاطر خطای پنل در صف تلاش دوباره هستند)
+    try {
+        $deferredCounts = processDueDeferredRenewals(100, $deferredBudget);
+        if (!empty($deferredCounts['applied']) || !empty($deferredCounts['refunded'])) {
+            $log('deferred renewals ' . json_encode($deferredCounts));
+        }
+    } catch (Throwable $e) {
+        $log('deferred renewals failed: ' . $e->getMessage());
+    }
+    // خریدهایی که به خاطر خطای پنل ساخته نشدند: تا ساخته شدن دوباره تلاش می‌شود
+    try {
+        $purchaseCounts = processPurchaseRetries(50, $purchaseBudget);
+        if (!empty($purchaseCounts['created'])) {
+            $log('purchase retries ' . json_encode($purchaseCounts));
+        }
+    } catch (Throwable $e) {
+        $log('purchase retries failed: ' . $e->getMessage());
+    }
+}

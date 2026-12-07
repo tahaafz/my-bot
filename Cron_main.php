@@ -1,6 +1,7 @@
 <?php
 /**
- * Cron_main.php — کرون یکپارچه برای همه کانفیگ‌های اصلی
+ * Cron_main.php — کرون بررسی حجم و زمان سرویس‌ها و ارسال هشدارها
+ * (تمدیدهای در صف و ساخت خریدهای ناموفق در cron_renewals.php انجام می‌شوند)
  * ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
  * زمان‌بندی پیشنهادی: هر ۱ دقیقه یکبار
  *   * * * * * php /path/to/Cron_main.php >> /dev/null 2>&1
@@ -37,11 +38,11 @@ if ($cronLock && !flock($cronLock, LOCK_EX | LOCK_NB)) {
     exit;
 }
 
-// پنل ممکن است کند باشد: هر بخش بعد از این چند ثانیه کار جدیدی شروع نمی‌کند و بقیه به اجرای بعد می‌رود،
-// تا یک بخش کند بقیه‌ی بخش‌ها (تمدید، ساخت خرید، بررسی حجم و زمان) را عقب نیندازد
+// پنل ممکن است کند باشد: هر بخش بعد از این چند ثانیه کار جدیدی شروع نمی‌کند و بقیه به اجرای بعد می‌رود.
+// (تمدید و خرید فقط وقتی اینجا اجرا می‌شوند که cron_renewals.php اجرا نشده باشد)
 const CRON_BUDGET_DEFERRED   = 40;
 const CRON_BUDGET_PURCHASE   = 20;
-const CRON_BUDGET_LIVE_CHECK = 40;
+const CRON_BUDGET_LIVE_CHECK = 50;
 
 require_once __DIR__ . '/../../env/config.php';
 require_once __DIR__ . '/apipanel.php';
@@ -50,24 +51,16 @@ require_once __DIR__ . '/botapi.php';
 require_once __DIR__ . '/functions.php';
 require_once __DIR__ . '/reservation.php';
 
-// تمدیدهای «پایان دوره»: قبل از بررسی‌های معمول، هر دقیقه برای همه‌ی سرویس‌های در صف
-try {
-    $deferredCounts = processDueDeferredRenewals(100, CRON_BUDGET_DEFERRED);
-    if (!empty($deferredCounts['applied']) || !empty($deferredCounts['refunded'])) {
-        @error_log('[' . date('Y-m-d H:i:s') . '] deferred renewals ' . json_encode($deferredCounts) . PHP_EOL, 3, ini_get('error_log'));
+// تمدید و ساخت خرید در cron_renewals.php انجام می‌شود. اگر آن کرون چند دقیقه اجرا نشده
+// (مثلاً هنوز در cPanel اضافه نشده)، همین‌جا انجام می‌شود تا چیزی عقب نماند.
+if (!cronRenewalsIsRunningRegularly()) {
+    $renewalsLock = cronRenewalsAcquireLock();
+    if ($renewalsLock) {
+        runRenewalJobs(CRON_BUDGET_DEFERRED, CRON_BUDGET_PURCHASE);
+        if (is_resource($renewalsLock)) {
+            flock($renewalsLock, LOCK_UN);
+        }
     }
-} catch (Throwable $e) {
-    @error_log('[' . date('Y-m-d H:i:s') . '] deferred renewals failed: ' . $e->getMessage() . PHP_EOL, 3, ini_get('error_log'));
-}
-
-// خریدهایی که به خاطر خطای پنل ساخته نشدند: هر دقیقه تا ساخته شدن دوباره تلاش می‌شود
-try {
-    $purchaseCounts = processPurchaseRetries(50, CRON_BUDGET_PURCHASE);
-    if (!empty($purchaseCounts['created'])) {
-        @error_log('[' . date('Y-m-d H:i:s') . '] purchase retries ' . json_encode($purchaseCounts) . PHP_EOL, 3, ini_get('error_log'));
-    }
-} catch (Throwable $e) {
-    @error_log('[' . date('Y-m-d H:i:s') . '] purchase retries failed: ' . $e->getMessage() . PHP_EOL, 3, ini_get('error_log'));
 }
 
 // ═══════════════════════════════════════════════════════════════
