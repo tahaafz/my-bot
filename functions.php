@@ -268,6 +268,39 @@ function formatBytes($bytes, $precision = 2): string
     $suffixes = ['بایت', 'کیلوبایت', 'مگابایت', 'گیگابایت', 'ترابایت'];
     return round(pow(1024, $base - $power), $precision) . ' ' . $suffixes[$power];
 }
+// نوار پیشرفت متنی، مثل ▰▰▰▱▱▱▱▱▱▱ ۳۰٪
+function usageBar(float $used, float $total, int $cells = 10): string
+{
+    if ($total <= 0) {
+        return '';
+    }
+    $ratio = max(0.0, min(1.0, $used / $total));
+    $filled = (int)round($ratio * $cells);
+    $percent = (int)round($ratio * 100);
+    return str_repeat('▰', $filled) . str_repeat('▱', $cells - $filled) . ' ' . toPersianDigits((string)$percent) . '٪';
+}
+
+function toPersianDigits(string $value): string
+{
+    return strtr($value, ['0' => '۰', '1' => '۱', '2' => '۲', '3' => '۳', '4' => '۴', '5' => '۵', '6' => '۶', '7' => '۷', '8' => '۸', '9' => '۹']);
+}
+
+// زمان باقی‌مانده به شکل «۱۲ روز» یا «۵ ساعت»
+function remainingTimeText(int $expire): string
+{
+    $left = $expire - time();
+    if ($left <= 0) {
+        return 'تمام شده';
+    }
+    if ($left >= 86400) {
+        return toPersianDigits((string)(int)floor($left / 86400)) . ' روز';
+    }
+    if ($left >= 3600) {
+        return toPersianDigits((string)(int)floor($left / 3600)) . ' ساعت';
+    }
+    return toPersianDigits((string)max(1, (int)floor($left / 60))) . ' دقیقه';
+}
+
 #---------------------[ ]--------------------------#
 function generateUsername($from_id,$Metode,$username,$randomString,$text)
 {

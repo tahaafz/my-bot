@@ -58,13 +58,17 @@ function pinChatMessage($chat_id, $message_id) {
         'message_id' => $message_id,
     ]);
 }
-function Editmessagetext($chat_id, $message_id, $text, $keyboard){
-    telegram('editmessagetext', [
+function Editmessagetext($chat_id, $message_id, $text, $keyboard, $parse_mode = null){
+    $params = [
         'chat_id' => $chat_id,
         'message_id' => $message_id,
         'text' => $text,
         'reply_markup' => $keyboard
-    ]);
+    ];
+    if ($parse_mode !== null) {
+        $params['parse_mode'] = $parse_mode;
+    }
+    telegram('editmessagetext', $params);
 }
  function deletemessage($chat_id, $message_id){
   telegram('deletemessage', [

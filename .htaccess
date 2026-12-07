@@ -1,0 +1,24 @@
+# لاگ‌ها، بکاپ‌ها و فایل‌های داخلی از وب قابل دانلود نباشند
+<FilesMatch "(^error_log$|\.log$|\.sql$|\.sql\.gz$|\.bak$|^users\.json$|^composer\.(json|lock)$|^README\.md$|^LICENSE$)">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# پوشه‌ها و فایل‌های مخفی (مثل .git و .env)
+<FilesMatch "^\.">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+RedirectMatch 404 /\.git
+
+Options -Indexes

@@ -2,13 +2,11 @@
 require_once __DIR__ . '/../../env/config.php';
 require_once 'functions.php';
 $setting = select("setting", "*");
+// یک بار فهرست جدول‌ها گرفته می‌شود، به جای یک کوئری جدا برای هر جدول
+$existingTables = array_flip(array_map('strtolower', $pdo->query("SHOW TABLES")->fetchAll(PDO::FETCH_COLUMN)));
 // $admin_ids = select("admin", "id_admin",null,null,"FETCH_COLUMN");
 //-----------------------------[  text panel  ]-------------------------------
-$sql = "SHOW TABLES LIKE 'textbot'";
-$stmt = $pdo->prepare($sql);
-  $stmt->execute();
-  $result = $stmt->fetchAll();
-  $table_exists = count($result) > 0;
+$table_exists = isset($existingTables['textbot']);
 $datatextbot = array(
     'buy10accounts'=> '',
     'text_usertest' => '',
@@ -159,11 +157,13 @@ $valid_Number =  json_encode([
     ],
     'resize_keyboard' => true
 ]);
-$PaySettingcard = select("PaySetting", "ValuePay", "NamePay", 'Cartstatus',"select")['ValuePay'];
-$PaySettingnow = select("PaySetting", "ValuePay", "NamePay", 'nowpaymentstatus',"select")['ValuePay'];
-$PaySettingdigi = select("PaySetting", "ValuePay", "NamePay", 'digistatus',"select")['ValuePay'];
-$PaySettingaqayepardakht = select("PaySetting", "ValuePay", "NamePay", 'statusaqayepardakht',"select")['ValuePay'];
-$PaySettingperfectmoney = select("PaySetting", "ValuePay", "NamePay", 'status_perfectmoney',"select")['ValuePay'];
+// همه وضعیت‌های درگاه با یک کوئری
+$paySettingRows = $pdo->query("SELECT NamePay, ValuePay FROM PaySetting WHERE NamePay IN ('Cartstatus','nowpaymentstatus','digistatus','statusaqayepardakht','status_perfectmoney')")->fetchAll(PDO::FETCH_KEY_PAIR);
+$PaySettingcard = $paySettingRows['Cartstatus'] ?? null;
+$PaySettingnow = $paySettingRows['nowpaymentstatus'] ?? null;
+$PaySettingdigi = $paySettingRows['digistatus'] ?? null;
+$PaySettingaqayepardakht = $paySettingRows['statusaqayepardakht'] ?? null;
+$PaySettingperfectmoney = $paySettingRows['status_perfectmoney'] ?? null;
 $step_payment = [
     'inline_keyboard' => []
     ];
@@ -287,10 +287,7 @@ $backadmin = json_encode([
     'resize_keyboard' => true,
     'input_field_placeholder' =>"برای بازگشت روی دکمه زیر کلیک کنید"
 ]);
-$stmt = $pdo->prepare("SHOW TABLES LIKE 'marzban_panel'");
-  $stmt->execute();
-  $result = $stmt->fetchAll();
-  $table_exists = count($result) > 0;
+$table_exists = isset($existingTables['marzban_panel']);
   $namepanel = [];
   $activeNamepanel = [];
   $testNamepanel = [];
@@ -324,11 +321,7 @@ $stmt = $pdo->prepare("SHOW TABLES LIKE 'marzban_panel'");
     }
     $json_list_marzban_panel = json_encode($list_marzban_panel);
 }
-$sql = "SHOW TABLES LIKE 'help'";
-$stmt = $pdo->prepare($sql);
-  $stmt->execute();
-  $result = $stmt->fetchAll();
-  $table_exists = count($result) > 0;
+$table_exists = isset($existingTables['help']);
   if ($table_exists) {
         $help = [];
         $stmt = $pdo->prepare("SELECT * FROM help");
@@ -407,11 +400,7 @@ $textbot = json_encode([
     'resize_keyboard' => true
 ]);
 //--------------------------------------------------
-$sql = "SHOW TABLES LIKE 'protocol'";
-$stmt = $pdo->prepare($sql);
-  $stmt->execute();
-  $result = $stmt->fetchAll();
-  $table_exists = count($result) > 0;
+$table_exists = isset($existingTables['protocol']);
   if ($table_exists) {
     $getdataprotocol = select("protocol", "*",null ,null ,"fetchAll");
     $protocol = [];
@@ -423,11 +412,7 @@ $stmt = $pdo->prepare($sql);
     $keyboardprotocollist = json_encode(['resize_keyboard'=>true,'keyboard'=> $protocol]);
  }
 //--------------------------------------------------
-$sql = "SHOW TABLES LIKE 'product'";
-$stmt = $pdo->prepare($sql);
-  $stmt->execute();
-  $result = $stmt->fetchAll();
-  $table_exists = count($result) > 0;
+$table_exists = isset($existingTables['product']);
   if ($table_exists) {
     $product = [];
     $stmt = $pdo->prepare("SELECT * FROM product WHERE Location = :Location OR Location = '/all'");
@@ -451,11 +436,7 @@ $stmt = $pdo->prepare($sql);
     $json_list_product_list_admin = json_encode($list_product);
     }
 //--------------------------------------------------
-$sql = "SHOW TABLES LIKE 'Discount'";
-$stmt = $pdo->prepare($sql);
-  $stmt->execute();
-  $result = $stmt->fetchAll();
-  $table_exists = count($result) > 0;
+$table_exists = isset($existingTables['discount']);
   if ($table_exists) {
     $Discount = [];
     $stmt = $pdo->prepare("SELECT * FROM Discount");
@@ -478,11 +459,7 @@ $stmt = $pdo->prepare($sql);
     $json_list_Discount_list_admin = json_encode($list_Discount);
 }
 //--------------------------------------------------
-$sql = "SHOW TABLES LIKE 'DiscountSell'";
-$stmt = $pdo->prepare($sql);
-  $stmt->execute();
-  $result = $stmt->fetchAll();
-  $table_exists = count($result) > 0;
+$table_exists = isset($existingTables['discountsell']);
   $namepanel = [];
   if ($table_exists) {
     $DiscountSell = [];

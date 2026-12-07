@@ -717,29 +717,61 @@ function sellProductKeyboard(string $location, array $panellist, ?int $days): st
     return json_encode($keyboard);
 }
 
-set_error_handler("customErrorHandler");
-#---------channel--------------#
-$tch = '';
-if (isset ($channels['link']) && $from_id != 0) {
-    // بررسی عضویت با سقف زمانی کوتاه؛ اگر تلگرام جواب نداد کاربر معطل یا مسدود نمی‌شود
-    $chMember = curl_init(telegramApiBase() . '/bot' . $APIKEY . '/getChatMember?' . http_build_query([
-        'chat_id' => '@' . $channels['link'],
-        'user_id' => $from_id,
+const CHANNEL_MEMBER_CACHE_SECONDS = 600;
+
+function channelMemberStatus(string $userId, string $channel, bool $fresh = false): string
+{
+    global $pdo, $APIKEY;
+    $memberStatuses = ['member', 'creator', 'administrator'];
+    try {
+        if (!$fresh) {
+            $stmt = $pdo->prepare("SELECT status FROM channel_member_cache WHERE id_user = ? AND checked_at > ?");
+            $stmt->execute([$userId, time() - CHANNEL_MEMBER_CACHE_SECONDS]);
+            $cached = $stmt->fetchColumn();
+            if ($cached !== false) {
+                return (string)$cached;
+            }
+        }
+    } catch (Throwable $e) {
+        // جدول کش در دسترس نیست؛ مستقیم از تلگرام پرسیده می‌شود
+    }
+    // سقف زمانی کوتاه؛ اگر تلگرام جواب نداد کاربر معطل یا مسدود نمی‌شود
+    $ch = curl_init(telegramApiBase() . '/bot' . $APIKEY . '/getChatMember?' . http_build_query([
+        'chat_id' => '@' . $channel,
+        'user_id' => $userId,
     ]));
-    curl_setopt_array($chMember, [
+    curl_setopt_array($ch, [
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_CONNECTTIMEOUT => 3,
         CURLOPT_TIMEOUT => 5,
     ]);
-    $response = json_decode((string)curl_exec($chMember));
-    curl_close($chMember);
+    $response = json_decode((string)curl_exec($ch));
+    curl_close($ch);
     if (is_object($response) && !empty($response->ok) && isset($response->result->status)) {
-        $tch = $response->result->status;
+        $status = (string)$response->result->status;
     } elseif (is_object($response) && isset($response->ok) && $response->ok === false) {
-        $tch = 'left';
+        return 'left';
     } else {
-        $tch = 'member';
+        return 'member';
     }
+    try {
+        $pdo->exec("CREATE TABLE IF NOT EXISTS channel_member_cache (id_user VARCHAR(64) PRIMARY KEY, status VARCHAR(32) NOT NULL, checked_at INT UNSIGNED NOT NULL) ENGINE=InnoDB");
+        if (in_array($status, $memberStatuses, true)) {
+            $pdo->prepare("REPLACE INTO channel_member_cache (id_user, status, checked_at) VALUES (?, ?, ?)")->execute([$userId, $status, time()]);
+        } else {
+            $pdo->prepare("DELETE FROM channel_member_cache WHERE id_user = ?")->execute([$userId]);
+        }
+    } catch (Throwable $e) {
+    }
+    return $status;
+}
+
+set_error_handler("customErrorHandler");
+#---------channel--------------#
+$tch = '';
+// عضویت فقط وقتی قفل کانال روشن است بررسی می‌شود؛ عضو بودن ۱۰ دقیقه به خاطر سپرده می‌شود
+if (isset ($channels['link']) && $from_id != 0 && (($channels['Channel_lock'] ?? '') == "on" || $datain === "confirmchannel")) {
+    $tch = channelMemberStatus((string)$from_id, (string)$channels['link'], $datain === "confirmchannel");
 }
 if ($user['username'] == "none" || $user['username'] == null) {
     update("user", "username", $username, "id", $from_id);
@@ -1230,7 +1262,7 @@ if ($user['step'] == "getusernameinfo") {
         'limited' => $textbotlang['users']['stateus']['limited'],
         'disabled' => $textbotlang['users']['stateus']['disabled'],
         'expired' => $textbotlang['users']['stateus']['expired']
-    ][$status];
+    ][$status] ?? (string)$status;
     #--------------[ expire ]---------------#
     $expirationDate = $DataUserOut['expire'] ? jdate('Y/m/d', $DataUserOut['expire']) : $textbotlang['users']['stateus']['Unlimited'];
     #-------------[ data_limit ]----------------#
@@ -1246,40 +1278,24 @@ if ($user['step'] == "getusernameinfo") {
     #-----------------------------#
 
 
-    $keyboardinfo = json_encode([
-        'inline_keyboard' => [
-            [
-                ['text' => $DataUserOut['username'], 'callback_data' => "username"],
-                ['text' => $textbotlang['users']['stateus']['username'], 'callback_data' => 'username'],
-            ],
-            [
-                ['text' => $status_var, 'callback_data' => 'status_var'],
-                ['text' => $textbotlang['users']['stateus']['stateus'], 'callback_data' => 'status_var'],
-            ],
-            [
-                ['text' => $expirationDate, 'callback_data' => 'expirationDate'],
-                ['text' => $textbotlang['users']['stateus']['expirationDate'], 'callback_data' => 'expirationDate'],
-            ],
-            [],
-            [
-                ['text' => $day, 'callback_data' => 'روز'],
-                ['text' => $textbotlang['users']['stateus']['daysleft'], 'callback_data' => 'day'],
-            ],
-            [
-                ['text' => $LastTraffic, 'callback_data' => 'LastTraffic'],
-                ['text' => $textbotlang['users']['stateus']['LastTraffic'], 'callback_data' => 'LastTraffic'],
-            ],
-            [
-                ['text' => $usedTrafficGb, 'callback_data' => 'expirationDate'],
-                ['text' => $textbotlang['users']['stateus']['usedTrafficGb'], 'callback_data' => 'expirationDate'],
-            ],
-            [
-                ['text' => $RemainingVolume, 'callback_data' => 'RemainingVolume'],
-                ['text' => $textbotlang['users']['stateus']['RemainingVolume'], 'callback_data' => 'RemainingVolume'],
-            ]
-        ]
-    ]);
-    sendmessage($from_id, $textbotlang['users']['stateus']['info'], $keyboardinfo, 'html');
+    $limitBytes = (float)($DataUserOut['data_limit'] ?? 0);
+    $infoUsage = $limitBytes > 0
+        ? usageBar((float)($DataUserOut['used_traffic'] ?? 0), $limitBytes) . "\n📥 مصرف‌شده: $usedTrafficGb از $LastTraffic\n💾 باقی‌مانده: $RemainingVolume"
+        : "📥 مصرف‌شده: $usedTrafficGb\n♾ حجم: نامحدود";
+    $infoExpire = $DataUserOut['expire']
+        ? "تا $expirationDate (" . remainingTimeText((int)$DataUserOut['expire']) . " مانده)"
+        : "نامحدود";
+    $hUsername = htmlspecialchars((string)$DataUserOut['username']);
+    sendmessage($from_id, "📦 <b>اطلاعات سرویس</b>
+
+👤 نام کاربری: <code>$hUsername</code>
+🔘 وضعیت: $status_var
+
+📊 <b>حجم</b>
+$infoUsage
+
+📅 <b>اعتبار</b>
+$infoExpire", null, 'html');
     sendmessage($from_id, $textbotlang['users']['selectoption'], $keyboard, 'html');
     step('home', $from_id);
 }
@@ -1412,7 +1428,7 @@ if (preg_match('/product_(\w+)/', $datain, $dataget)) {
         'limited' => $textbotlang['users']['stateus']['limited'],
         'disabled' => $textbotlang['users']['stateus']['disabled'],
         'expired' => $textbotlang['users']['stateus']['expired']
-    ][$status];
+    ][$status] ?? (string)$status;
     #--------------[ expire ]---------------#
     $expirationDate = $DataUserOut['expire'] ? jdate('Y/m/d', $DataUserOut['expire']) : $textbotlang['users']['stateus']['Unlimited'];
     #-------------[ data_limit ]----------------#
@@ -1444,19 +1460,33 @@ if (preg_match('/product_(\w+)/', $datain, $dataget)) {
             ]
         ]
     ]);
-    $textinfo = "وضعیت سرویس : $status_var
-نام کاربری سرویس : {$DataUserOut['username']}
-لوکیشن :{$nameloc['Service_location']}
-کد سرویس:{$nameloc['id_invoice']}
-    
-🟢 اخرین زمان اتصال شما : $lastonline
-    
-📥 حجم مصرفی : $usedTrafficGb
-♾ حجم سرویس : $LastTraffic
+    $usedBytes = (float)($DataUserOut['used_traffic'] ?? 0);
+    $limitBytes = (float)($DataUserOut['data_limit'] ?? 0);
+    $infoUsage = $limitBytes > 0
+        ? usageBar($usedBytes, $limitBytes) . "\n📥 مصرف‌شده: $usedTrafficGb از $LastTraffic\n💾 باقی‌مانده: $RemainingVolume"
+        : "📥 مصرف‌شده: $usedTrafficGb\n♾ حجم: نامحدود";
+    $infoExpire = $DataUserOut['expire']
+        ? "تا $expirationDate (" . remainingTimeText((int)$DataUserOut['expire']) . " مانده)"
+        : "نامحدود";
+    $hUsername = htmlspecialchars((string)$DataUserOut['username']);
+    $hLocation = htmlspecialchars((string)$nameloc['Service_location']);
+    $hInvoice = htmlspecialchars((string)$nameloc['id_invoice']);
+    $hOnline = htmlspecialchars((string)$lastonline);
+    $textinfo = "📦 <b>اطلاعات سرویس</b>
 
-📅 فعال تا تاریخ : $expirationDate ($day)
-    
-🚫 برای قطع دسترسی دیگران و تغییر لینک اشتراک روی دکمه ' ⛔️ قطع دسترسی ' کلیک کنید.";
+👤 نام کاربری: <code>$hUsername</code>
+📍 لوکیشن: $hLocation
+🔖 کد سرویس: <code>$hInvoice</code>
+🔘 وضعیت: $status_var
+🟢 آخرین اتصال: $hOnline
+
+📊 <b>حجم</b>
+$infoUsage
+
+📅 <b>اعتبار</b>
+$infoExpire
+
+🚫 برای قطع دسترسی دیگران و تغییر لینک اشتراک، دکمه «⛔️ قطع دسترسی» را بزنید.";
     if (!empty($deferredRow) && $deferredRow['status'] === 'queued') {
         $textinfo .= "\n\n⏳ این سرویس یک تمدید در صف دارد که پس از اتمام حجم یا زمان فعلی به‌صورت خودکار اعمال می‌شود.";
         $kbDeferred = json_decode($keyboardsetting, true);
@@ -1469,11 +1499,11 @@ if (preg_match('/product_(\w+)/', $datain, $dataget)) {
         'data_limit'   => $DataUserOut['data_limit']   ?? 0,
         'used_traffic' => $DataUserOut['used_traffic'] ?? 0,
     ]), "id", $from_id);
-    Editmessagetext($from_id, $message_id, $textinfo, $keyboardsetting);
+    Editmessagetext($from_id, $message_id, $textinfo, $keyboardsetting, 'HTML');
 }
 if (preg_match('/subscriptionurl_(\w+)/', $datain, $dataget)) {
     $username = $dataget[1];
-     Editmessagetext($from_id, $message_id, "⏳ اطلاعات شما در حال دریافت است، لطفاً چند لحظه صبرکنید...", null); 
+     Editmessagetext($from_id, $message_id, "⏳ اطلاعات شما در حال دریافت است، لطفاً چند لحظه صبر کنید...", null); 
     $nameloc = select("invoice", "*", "username", $username, "select");
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
     $DataUserOut = $ManagePanel->DataUser($nameloc['Service_location'], $username);
@@ -1499,7 +1529,7 @@ if (preg_match('/subscriptionurl_(\w+)/', $datain, $dataget)) {
     unlink($urlimage);
 } elseif (preg_match('/config_(\w+)/', $datain, $dataget)) {
     $username = $dataget[1];
-         Editmessagetext($from_id, $message_id, "⏳ اطلاعات شما در حال دریافت است، لطفاً چند لحظه صبرکنید...", null); 
+         Editmessagetext($from_id, $message_id, "⏳ اطلاعات شما در حال دریافت است، لطفاً چند لحظه صبر کنید...", null); 
 
     $nameloc = select("invoice", "*", "username", $username, "select");
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
@@ -2112,7 +2142,7 @@ if (($dataoutput['status'] ?? '') !== 'successful' || empty($dataoutput['usernam
 ⭕️ یک کاربر قصد دریافت اکانت تست داشت که ساخت کانفیگ با خطا مواجه شده و به کاربر کانفیگ داده نشد
 ✍️ دلیل خطا : 
 {$dataoutput['msg']}
-آیدی کابر : $from_id
+آیدی کاربر : $from_id
 نام کاربری کاربر : @$username";
         foreach ($admin_ids as $admin) {
             sendmessage($admin, $texterros, null, 'html');
@@ -3059,7 +3089,7 @@ if ($text == $datatextbot['text_Add_Balance']) {
 ⭕️ یک کاربر قصد پرداخت داشت که ساخت لینک پرداخت  با خطا مواجه شده و به کاربر لینک داده نشد
 ✍️ دلیل خطا : $text_error
         
-آیدی کابر : $from_id
+آیدی کاربر : $from_id
 نام کاربری کاربر : @$username";
                 sendmessage($admin, $ErrorsLinkPayment, $keyboard, 'HTML');
             }

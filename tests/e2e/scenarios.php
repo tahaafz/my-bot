@@ -686,6 +686,17 @@ scenario('27. Payment step: another message leaves it instead of building a paym
     check(anyText(calls('1030'), '200,000') && user('1030')['step'] === 'cart_to_cart_user', 'tapping the payment button still works for trusted users', [texts(calls('1030')), user('1030')['step']]);
 });
 
+scenario('28. Service details show a usage bar in an HTML message', function () {
+    seedUser('1031', 0);
+    seedService('1031', 'svc1031');
+    mark();
+    callback('1031', 'product_svc1031');
+    $c = calls('1031');
+    $last = end($c);
+    check(anyText($c, 'اطلاعات سرویس') && anyText($c, '▱') && anyText($c, 'مانده'), 'details message has the bar and remaining time', texts($c));
+    check(($last['params']['parse_mode'] ?? '') === 'HTML', 'sent as HTML', $last['params'] ?? null);
+});
+
 // ---------------------------------------------------------------------------
 $failed = array_filter($results, fn($r) => !$r[1]);
 echo "\n" . (count($results) - count($failed)) . " passed, " . count($failed) . " failed\n";
