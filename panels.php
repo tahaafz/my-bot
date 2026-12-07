@@ -24,7 +24,10 @@ class ManagePanel{
             $data_Output = json_decode($ConnectToPanel, true);
             if(isset($data_Output['detail']) && $data_Output['detail']){
                 $Output['status'] = 'Unsuccessful';
-                $Output['msg'] = $data_Output['detail'];
+                $Output['msg'] = is_string($data_Output['detail']) ? $data_Output['detail'] : json_encode($data_Output['detail'], JSON_UNESCAPED_UNICODE);
+            }elseif(!is_array($data_Output) || !isset($data_Output['username'])){
+                $Output['status'] = 'Unsuccessful';
+                $Output['msg'] = 'empty or unexpected response from panel';
             }else{
                 if (!preg_match('/^(https?:\/\/)?([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(:\d+)?((\/[^\s\/]+)+)?$/', $data_Output['subscription_url'])) {
                     $data_Output['subscription_url'] = $Get_Data_Panel['url_panel'] . "/" . ltrim($data_Output['subscription_url'], "/");
@@ -79,7 +82,7 @@ class ManagePanel{
             }elseif(!isset($UsernameData['username'])){
                 $Output = array(
                     'status' => 'Unsuccessful',
-                    'msg' => @$UsernameData['detail']
+                    'msg' => is_array($UsernameData) ? ($UsernameData['detail'] ?? 'empty or unexpected response from panel') : 'empty or unexpected response from panel'
                 );
             }else{
                 if (!preg_match('/^(https?:\/\/)?([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(:\d+)?((\/[^\s\/]+)+)?$/', $UsernameData['subscription_url'])) {

@@ -8,7 +8,11 @@ $query = "SELECT * FROM TestAccount";
 $result = mysqli_query($connect, $query);
 $rows = mysqli_fetch_all($result, MYSQLI_ASSOC);
 foreach($rows as $row) {
-    $marzban_list_get = mysqli_fetch_assoc(mysqli_query($connect, "SELECT * FROM marzban_panel WHERE name_panel = '{$row['Service_location']}'"));
+    $marzban_list_get = mysqli_fetch_assoc(mysqli_query($connect, "SELECT * FROM marzban_panel WHERE name_panel = '" . mysqli_real_escape_string($connect, (string)$row['Service_location']) . "'"));
+    // سرور این اکانت تست دیگر وجود ندارد
+    if (!$marzban_list_get) {
+        continue;
+    }
     $get_username_Check = getuser($row['username'], $marzban_list_get['name_panel']);
     if(isset($get_username_Check['status'])){
 

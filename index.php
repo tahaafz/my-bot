@@ -1167,7 +1167,7 @@ if ($user['step'] == "getusernameinfo") {
     }
     $DataUserOut = $ManagePanel->DataUser($marzban_list_get['name_panel'], $user['Processing_value']);
     if ($DataUserOut['status'] == "Unsuccessful") {
-        if ($DataUserOut['msg'] == "User not found") {
+        if (($DataUserOut['msg'] ?? '') == "User not found") {
             sendmessage($from_id, $textbotlang['users']['stateus']['notUsernameget'], $keyboard, 'html');
             step('home', $from_id);
             return;
@@ -2035,8 +2035,8 @@ if ($user['step'] == "createusertest" || preg_match('/locationtests_(.*)/', $dat
         'data_limit' => $test_vol_mb * 1048576,
     );
     $dataoutput = $ManagePanel->createUser($name_panel, $username_ac, $datac);
-if (isset($dataoutput['username']) && $dataoutput['username'] == null) {
-    $dataoutput['msg'] = json_encode($dataoutput['msg']);
+if (($dataoutput['status'] ?? '') !== 'successful' || empty($dataoutput['username'])) {
+    $dataoutput['msg'] = json_encode($dataoutput['msg'] ?? null, JSON_UNESCAPED_UNICODE);
         sendmessage($from_id, $textbotlang['users']['usertest']['errorcreat'], $keyboard, 'html');
         $texterros = "
 ⭕️ یک کاربر قصد دریافت اکانت تست داشت که ساخت کانفیگ با خطا مواجه شده و به کاربر کانفیگ داده نشد
@@ -2468,6 +2468,12 @@ if ($text == $datatextbot['text_sell']) {
     $stmt->bindValue(':loc1', $user['Processing_value']);
     $stmt->execute();
     $info_product = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$info_product) {
+        // محصول حذف شده یا دکمه مربوط به پیام قدیمی است
+        sendmessage($from_id, $textbotlang['users']['sell']['product_unavailable'], $keyboard, 'HTML');
+        step('home', $from_id);
+        return;
+    }
     $randomString = bin2hex(random_bytes(2));
     $panellist = select("marzban_panel", "*", "name_panel", $user['Processing_value'], "select");
     $username_ac = generateUsername($from_id, $panellist['MethodUsername'], $username, $randomString, $text);
@@ -2602,7 +2608,12 @@ if($user['trusteduser'] > 0) {
     $stmt->bindValue(':loc1', $user['Processing_value']);
     $stmt->execute();
     $info_product = $stmt->fetch(PDO::FETCH_ASSOC);
-    $result = ($SellDiscountlimit['price'] / 100) * $info_product[$x];
+    if (!$info_product) {
+        sendmessage($from_id, $textbotlang['users']['sell']['product_unavailable'], $keyboard, 'HTML');
+        step('home', $from_id);
+        return;
+    }
+    $result = ($SellDiscountlimit['price'] / 100) * (float)$info_product[$x];
 
     $info_product[$x] = $info_product[$x] - $result;
     $info_product[$x] = round($info_product[$x]);
@@ -2762,6 +2773,12 @@ if ($text == $datatextbot['text_Add_Balance']) {
     sendmessage($from_id, $textbotlang['users']['Balance']['selectPatment'], $step_payment, 'HTML');
     step('get_step_payment', $from_id);
 } elseif ($user['step'] == "get_step_payment") {
+    // مبلغ شارژ از بین رفته (مثلاً کاربر در این فاصله سراغ تمدید یا خرید دیگری رفته)
+    if (!ctype_digit((string)$user['Processing_value']) || (int)$user['Processing_value'] <= 0) {
+        sendmessage($from_id, $textbotlang['users']['Balance']['amount_expired'], $keyboard, 'HTML');
+        step('home', $from_id);
+        return;
+    }
     if($user['trusteduser'] == 99) {
         $datain = "aqayepardakht";
     } elseif($user['trusteduser'] > 0) {
@@ -3174,6 +3191,12 @@ if (!empty($setting['Channel_Report'])) {
         );
     }
 } elseif ($user['step'] == "cart_to_cart_user") {
+    // مبلغ شارژ از بین رفته (مثلاً کاربر در این فاصله سراغ تمدید یا خرید دیگری رفته)
+    if (!ctype_digit((string)$user['Processing_value']) || (int)$user['Processing_value'] <= 0) {
+        sendmessage($from_id, $textbotlang['users']['Balance']['amount_expired'], $keyboard, 'HTML');
+        step('home', $from_id);
+        return;
+    }
     if (!$photo) {
         sendmessage($from_id, $textbotlang['users']['Balance']['Invalid-receipt'], null, 'HTML');
         return;

@@ -41,6 +41,9 @@ function getuser($usernameac,$location)
 {
     global $panel_apikey;
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $location,"select");
+    if (!$marzban_list_get) {
+        return ['detail' => 'Panel Not Found'];
+    }
   //  $Check_token = token_panel($marzban_list_get['url_panel'], $marzban_list_get['username_panel'], $marzban_list_get['password_panel']);
     $url =  $marzban_list_get['url_panel'].'/api/user/' . $usernameac;
     $header_value = 'Bearer ';

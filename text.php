@@ -21,6 +21,8 @@ $textbotlang['users']['number']['Confirming'] = "📞 لطفا شماره موب
 
 $textbotlang['users']['sell']['service_not_available'] = "⛔️ شما هیچ سرویس فعالی ندارید";
 $textbotlang['users']['sell']['panel_unavailable'] = "⛔️ سرور این سرویس در حال حاضر در دسترس نیست، لطفاً کمی بعد دوباره تلاش کنید.";
+$textbotlang['users']['sell']['product_unavailable'] = "⛔️ این محصول دیگر موجود نیست، لطفاً دوباره از منوی خرید سرویس انتخاب کنید.";
+$textbotlang['users']['Balance']['amount_expired'] = "⛔️ مبلغ شارژ مشخص نیست، لطفاً دوباره از منوی افزایش موجودی اقدام کنید.";
 $textbotlang['users']['sell']['service_sell'] = "🛍 اشتراک های خریداری شده توسط شما
     ⚜️برای مشاهده اطلاعات روی نام کاربری کلیک کنید";
 $textbotlang['users']['sell']['Service-select'] = "🛒 لوکیشن دریافت شد سرویسی که میخواهید خریداری کنید را انتخاب نمایید.";
