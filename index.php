@@ -2578,7 +2578,28 @@ if ($text == $datatextbot['text_sell']) {
         sendmessage($from_id, $textbotlang['Admin']['Product']['nullpProduct'], null, 'HTML');
         return;
     }
+    // کاربری که از قبل سرویس دارد: اول می‌پرسیم همان را تمدید کند یا سرویس جدید بخرد
+    $stmtOwned = $pdo->prepare("SELECT invoice.username FROM invoice INNER JOIN marzban_panel ON marzban_panel.name_panel = invoice.Service_location WHERE invoice.id_user = ? AND invoice.status IN ('active', 'limited') AND marzban_panel.status = 1 ORDER BY invoice.username ASC LIMIT 6");
+    $stmtOwned->execute([$from_id]);
+    $ownedServices = $stmtOwned->fetchAll(PDO::FETCH_COLUMN);
+    if (!empty($ownedServices)) {
+        $ownedKeyboard = ['inline_keyboard' => []];
+        foreach (array_slice($ownedServices, 0, 5) as $ownedUsername) {
+            $ownedKeyboard['inline_keyboard'][] = [['text' => "🔄 تمدید سرویس " . $ownedUsername, 'callback_data' => "extend_" . $ownedUsername]];
+        }
+        if (count($ownedServices) > 5) {
+            $ownedKeyboard['inline_keyboard'][] = [['text' => "📋 همه‌ی سرویس‌های من", 'callback_data' => "backorder"]];
+        }
+        $ownedKeyboard['inline_keyboard'][] = [['text' => "🛒 خرید سرویس جدید", 'callback_data' => "sellnew"]];
+        $ownedText = count($ownedServices) === 1
+            ? "🔔 شما از قبل سرویس <code>" . htmlspecialchars($ownedServices[0], ENT_QUOTES, 'UTF-8') . "</code> را دارید.\n\nمی‌خواهید همین سرویس را تمدید کنید یا یک سرویس جدید بخرید؟"
+            : "🔔 شما از قبل سرویس فعال دارید.\n\nمی‌خواهید یکی از سرویس‌هایتان را تمدید کنید یا یک سرویس جدید بخرید؟";
+        sendmessage($from_id, $ownedText, json_encode($ownedKeyboard), 'HTML');
+        return;
+    }
     sendmessage($from_id, $textbotlang['users']['Service']['Location'], $list_marzban_panel_user, 'HTML');
+} elseif ($datain == "sellnew") {
+    Editmessagetext($from_id, $message_id, $textbotlang['users']['Service']['Location'], $list_marzban_panel_user);
 } elseif (preg_match('/^location_(.*)/', $datain, $dataget)) {
     $location = $dataget[1];
     $panellist = select("marzban_panel", "*", "name_panel", $location, "select");

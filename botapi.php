@@ -13,7 +13,7 @@ function buttonStyleFor(array $button): ?string
         $rules = [
             'success' => '/^(confirmandgetservice|confirmandgetserviceDiscount|confirm_wallet_charge|confirm_wallet_charge_order|confirmchannel|sellenable)$|^(confirmserivce-|confirmdeferred-|Confirm_pay_|Confirmpay_user_|extend_)/',
             'danger'  => '/^(selldisable)$|^(deleteservice_|confirmdeleteservice_|changelink_|confirmchangelink_|cancel_deferred_|reject_pay_|revert_auto_pay_|remoceserviceadmin-|confirmremoveservices-)/',
-            'primary' => '/^(cart_to_offline|aqayepardakht|nowpayments|iranpay|perfectmoney|wallet_custom_amount)$|^(subscriptionurl_|config_|sellduration_|renewdur_|location_|locationtests_|prodcutservice_|prodcutservices_|serviceextendselect_|wallet_amount_)/',
+            'primary' => '/^(cart_to_offline|aqayepardakht|nowpayments|iranpay|perfectmoney|wallet_custom_amount|sellnew)$|^(subscriptionurl_|config_|sellduration_|renewdur_|location_|locationtests_|prodcutservice_|prodcutservices_|serviceextendselect_|wallet_amount_)/',
         ];
         foreach ($rules as $style => $pattern) {
             if (preg_match($pattern, $data)) {

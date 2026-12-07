@@ -877,6 +877,26 @@ scenario('35. A panel that does not answer is asked once per cron run, not once 
     check(deferredRow('1040')['status'] === 'done' && deferredRow('1041')['status'] === 'done' && deferredRow('1042')['status'] === 'done', 'all applied once the panel is back');
 });
 
+scenario('36. Buy button asks a user who already has a service: renew it or buy new', function () {
+    seedUser('1043', 0);
+    mark();
+    message('1043', '🔐 خرید اشتراک');
+    $c = calls('1043');
+    check(in_array('location_TestPanel', buttons($c), true) && !in_array('sellnew', buttons($c), true), 'no service yet: straight to the server list', [texts($c), buttons($c)]);
+    seedService('1043', 'svc1043', 10);
+    mark();
+    message('1043', '🔐 خرید اشتراک');
+    $c = calls('1043');
+    $b = buttons($c);
+    check(anyText($c, 'از قبل سرویس') && in_array('extend_svc1043', $b, true) && in_array('sellnew', $b, true) && !in_array('location_TestPanel', $b, true), 'asked: renew svc1043 or buy new', [texts($c), $b]);
+    mark();
+    callback('1043', 'sellnew');
+    check(in_array('location_TestPanel', buttons(calls('1043')), true), 'buy new opens the server list', buttons(calls('1043')));
+    mark();
+    callback('1043', 'extend_svc1043');
+    check(in_array('serviceextendselect_p1', buttons(calls('1043')), true) || anyText(calls('1043'), 'تمدید'), 'renew opens the renewal of that service', [texts(calls('1043')), buttons(calls('1043'))]);
+});
+
 // ---------------------------------------------------------------------------
 $failed = array_filter($results, fn($r) => !$r[1]);
 echo "\n" . (count($results) - count($failed)) . " passed, " . count($failed) . " failed\n";
