@@ -697,6 +697,32 @@ scenario('28. Service details show a usage bar in an HTML message', function () 
     check(($last['params']['parse_mode'] ?? '') === 'HTML', 'sent as HTML', $last['params'] ?? null);
 });
 
+scenario('29. Buttons get colors: green to confirm, red to delete, blue to pick', function () {
+    $styles = function (array $calls): array {
+        $out = [];
+        foreach ($calls as $c) {
+            $kb = json_decode((string)($c['params']['reply_markup'] ?? ''), true);
+            foreach ($kb['inline_keyboard'] ?? [] as $row) foreach ($row as $b) $out[$b['callback_data'] ?? ''] = $b['style'] ?? null;
+        }
+        return $out;
+    };
+    seedUser('1032', 500000);
+    mark();
+    callback('1032', 'location_TestPanel');
+    callback('1032', 'prodcutservice_p1');
+    $st = $styles(calls('1032'));
+    check(($st['prodcutservice_p1'] ?? null) === 'primary', 'product button is blue', $st);
+    check(($st['confirmandgetservice'] ?? null) === 'success', 'pay button is green', $st);
+    check(array_key_exists('backuser', $st) && $st['backuser'] === null, 'back button keeps the default look', $st);
+
+    seedService('1032', 'svc1032');
+    q("UPDATE marzban_panel SET allow_delete = 'ondelete'");
+    mark();
+    callback('1032', 'product_svc1032');
+    $st = $styles(calls('1032'));
+    check(($st['extend_svc1032'] ?? null) === 'success' && ($st['changelink_svc1032'] ?? null) === 'danger' && ($st['subscriptionurl_svc1032'] ?? null) === 'primary', 'service screen: renew green, revoke red, link blue', $st);
+});
+
 // ---------------------------------------------------------------------------
 $failed = array_filter($results, fn($r) => !$r[1]);
 echo "\n" . (count($results) - count($failed)) . " passed, " . count($failed) . " failed\n";
