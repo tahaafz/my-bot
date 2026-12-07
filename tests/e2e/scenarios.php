@@ -51,6 +51,8 @@ function resetWorld(): void
     file_put_contents($TG_LOG, '');
     file_put_contents($PANEL_STATE, '{}');
     @unlink($PANEL_STATE . '.fail');
+    @unlink($PANEL_STATE . '.down');
+    @unlink($PANEL_STATE . '.lose_create');
     $pdo->exec("UPDATE setting SET Bot_Status = 'on', roll_Status = 'off', get_number = 'off', NotUser = 'onnotuser', Channel_Report = NULL");
     q("INSERT INTO marzban_panel (name_panel, url_panel, username_panel, password_panel, type, MethodUsername, status, sell_enabled, renew_mode, proxies, inbounds)
        VALUES ('TestPanel', ?, 'admin', 'admin', 'marzban', 'آیدی عددی + حروف و عدد رندوم', 1, '1', 'addvolume', '{}', '{}')", [$PANEL_URL]);
@@ -324,7 +326,7 @@ scenario('5. Renewal invoice hides the "charge wallet" line when balance is enou
     check((int)user('1003')['Balance'] === 300000, 'charged once', user('1003')['Balance']);
 });
 
-scenario('6. Panel failure during reserved purchase refunds the money', function () {
+scenario('6. Panel failure during a reserved purchase is never cancelled: built when the panel is back', function () {
     global $PANEL_STATE;
     seedUser('1004', 0);
     startPurchase('1004');
@@ -333,10 +335,25 @@ scenario('6. Panel failure during reserved purchase refunds the money', function
     mark();
     adminApproves('1004', 200000);
     $c = calls('1004');
-    check(anyText($c, 'خطایی در ساخت اشتراک رخ داده است'), 'user gets the usual build-error message', texts($c));
-    check((int)user('1004')['Balance'] === 200000, 'money stays in the wallet', user('1004')['Balance']);
-    check(invoices('1004') === [], 'no leftover invoice');
-    check(reservations('1004')[0]['status'] === 'failed', 'reservation marked failed');
+    check(anyText($c, 'خرید شما ثبت شده') && !anyText($c, 'خطایی در ساخت'), 'user told the purchase is kept and will be built', texts($c));
+    check((int)user('1004')['Balance'] === 0, 'money stays charged', user('1004')['Balance']);
+    $inv = invoices('1004');
+    check(count($inv) === 1 && ($inv[0]['Status'] ?? $inv[0]['status'] ?? '') === 'creating', 'invoice kept as creating', $inv);
+    $q = one("SELECT * FROM reservation WHERE id_user = '1004' AND type = 'buy_retry'");
+    check($q && $q['status'] === 'queued', 'queued for retry', $q);
+    runCron();
+    check(one("SELECT status FROM reservation WHERE id_user = '1004' AND type = 'buy_retry'")['status'] === 'queued', 'still waiting while the panel fails');
+    unlink($PANEL_STATE . '.fail');
+    mark();
+    runCron();
+    $inv = invoices('1004');
+    check(one("SELECT status FROM reservation WHERE id_user = '1004' AND type = 'buy_retry'")['status'] === 'done' && ($inv[0]['Status'] ?? $inv[0]['status'] ?? '') === 'active', 'built and activated once the panel is back', $inv);
+    check(anyText(calls('1004'), 'سرویس با موفقیت ایجاد شد'), 'user gets the config', texts(calls('1004')));
+    $state = json_decode(file_get_contents($PANEL_STATE), true);
+    check(isset($state[$inv[0]['username']]), 'user exists on the panel');
+    mark();
+    runCron();
+    check(!anyText(calls('1004'), 'سرویس با موفقیت ایجاد شد'), 'not delivered twice');
 });
 
 scenario('7. Two top-ups approved at the same time buy only once', function () {
@@ -510,7 +527,7 @@ scenario('18. Deferred renewal with low balance runs after top-up', function () 
     check(anyText(calls('1016'), 'در صف قرار گرفت'), 'user told it is queued', texts(calls('1016')));
 });
 
-scenario('19. Panel failure while applying retries, then refunds after 6 hours', function () {
+scenario('19. Panel failure while applying a queued renewal never refunds; it keeps trying', function () {
     global $PANEL_STATE;
     openReplaceInvoice('1017', 'svc1017', 200000);
     callback('1017', 'confirmdeferred-p1');
@@ -518,7 +535,7 @@ scenario('19. Panel failure while applying retries, then refunds after 6 hours',
     touch($PANEL_STATE . '.fail');
     mark();
     runCron();
-    check(deferredRow('1017')['status'] === 'queued' && (int)user('1017')['Balance'] === 0, 'kept in queue, no refund yet', deferredRow('1017'));
+    check(deferredRow('1017')['status'] === 'queued' && (int)user('1017')['Balance'] === 0, 'kept in queue, no refund', deferredRow('1017'));
     check(!anyText(calls('1017'), 'برگشت'), 'user not told about a refund');
     unlink($PANEL_STATE . '.fail');
     runCron();
@@ -534,8 +551,53 @@ scenario('19. Panel failure while applying retries, then refunds after 6 hours',
     touch($PANEL_STATE . '.fail');
     mark();
     runCron();
-    check(deferredRow('1018')['status'] === 'failed' && (int)user('1018')['Balance'] === 200000, 'refunded after giving up', [deferredRow('1018')['status'], user('1018')['Balance']]);
-    check(anyText(calls('1018'), 'به کیف پول شما برگشت'), 'user told about the refund', texts(calls('1018')));
+    runCron();
+    check(deferredRow('1018')['status'] === 'queued' && (int)user('1018')['Balance'] === 0, 'still queued after 7 hours of failures, no refund', [deferredRow('1018')['status'], user('1018')['Balance']]);
+    check(!anyText(calls('1018'), 'برگشت'), 'user not told about a refund', texts(calls('1018')));
+    check(count(array_filter(array_merge(calls('901'), calls('902'), calls('900')), fn($c) => str_contains((string)($c['params']['text'] ?? ''), 'همچنان در حال تلاش'))) === 1, 'admin alerted once, not every minute');
+    unlink($PANEL_STATE . '.fail');
+    runCron();
+    check(deferredRow('1018')['status'] === 'done', 'applied once the panel recovers', deferredRow('1018'));
+});
+
+scenario('32. Instant renewal during a panel outage is never cancelled: money kept, applied when the panel is back', function () {
+    global $PANEL_STATE;
+    seedUser('1034', 200000);
+    seedService('1034', 'svc1034', 10);
+    callback('1034', 'extend_svc1034');
+    callback('1034', 'serviceextendselect_p1');
+    touch($PANEL_STATE . '.down');
+    mark();
+    callback('1034', 'confirmserivce-p1');
+    $c = calls('1034');
+    check((int)user('1034')['Balance'] === 0, 'money stays charged', user('1034')['Balance']);
+    check(anyText($c, 'تمدید شما ثبت شده') && !anyText($c, 'برگشت'), 'user told it will be done automatically, no refund', texts($c));
+    $row = deferredRow('1034');
+    check($row && $row['status'] === 'queued' && str_contains($row['payload'], '"immediate":true'), 'queued for retry', $row);
+    check(!in_array('cancel_deferred_' . ($row['id'] ?? 0), buttons($c), true), 'no cancel button for it');
+    runCron();
+    check(deferredRow('1034')['status'] === 'queued', 'still waiting while the panel is down', deferredRow('1034'));
+    unlink($PANEL_STATE . '.down');
+    mark();
+    runCron();
+    $state = json_decode(file_get_contents($PANEL_STATE), true);
+    check(deferredRow('1034')['status'] === 'done' && (int)$state['svc1034']['data_limit'] === 40 * 1024 ** 3, 'applied once, volume added once (10 + 30 GB)', [deferredRow('1034')['status'], $state['svc1034']['data_limit'] / 1024 ** 3]);
+    check(anyText(calls('1034'), 'تمدید') , 'user gets the renewal-done message', texts(calls('1034')));
+    runCron();
+    $state = json_decode(file_get_contents($PANEL_STATE), true);
+    check((int)$state['svc1034']['data_limit'] === 40 * 1024 ** 3, 'no second application on the next cron run', $state['svc1034']['data_limit'] / 1024 ** 3);
+});
+
+scenario('33. Purchase: panel creates the user but the reply is lost; the bot still delivers it', function () {
+    global $PANEL_STATE;
+    seedUser('1035', 500000);
+    startPurchase('1035');
+    touch($PANEL_STATE . '.lose_create');
+    mark();
+    callback('1035', 'confirmandgetservice');
+    $c = calls('1035');
+    check(!anyText($c, 'خطا') && (int)user('1035')['Balance'] === 300000, 'service delivered and charged once', [texts($c), user('1035')['Balance']]);
+    check((int)one("SELECT COUNT(*) c FROM invoice WHERE id_user = '1035'")['c'] === 1, 'one invoice');
 });
 
 scenario('20. Service info shows the queued renewal and applies it on open when due', function () {

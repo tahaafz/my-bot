@@ -7,6 +7,12 @@ $fp = fopen($stateFile . '.lock', 'c');
 flock($fp, LOCK_EX);
 $state = file_exists($stateFile) ? (json_decode(file_get_contents($stateFile), true) ?: []) : [];
 $method = $_SERVER['REQUEST_METHOD'];
+// E2E_PANEL_STATE.down: the panel answers every call with a non-JSON error page (outage)
+if (file_exists($stateFile . '.down') && ($_SERVER['REQUEST_URI'] ?? '') !== '/api/admin/token') {
+    http_response_code(502);
+    echo '<html>502 Bad Gateway</html>';
+    exit;
+}
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 $body = json_decode(file_get_contents('php://input'), true) ?: [];
 header('Content-Type: application/json');
@@ -30,7 +36,14 @@ if ($path === '/api/admin/token') {
     elseif (isset($state[$body['username']])) { out(409, ['detail' => 'User already exists']); }
     else {
         $state[$body['username']] = ['username' => $body['username'], 'expire' => $body['expire'] ?? 0, 'data_limit' => $body['data_limit'] ?? 0, 'used_traffic' => 0];
-        out(200, userView($state[$body['username']]));
+        // E2E_PANEL_STATE.lose_create: the user is created but the reply is lost (once)
+        if (file_exists($stateFile . '.lose_create')) {
+            @unlink($stateFile . '.lose_create');
+            http_response_code(504);
+            echo '';
+        } else {
+            out(200, userView($state[$body['username']]));
+        }
     }
 } elseif (preg_match('~^/api/user/([^/]+)(/reset)?$~', $path, $m)) {
     $name = urldecode($m[1]);

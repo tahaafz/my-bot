@@ -1457,7 +1457,7 @@ if (preg_match('/product_(\w+)/', $datain, $dataget)) {
     }
     // تمدید در صف: اگر حجم یا زمان تمام شده، همین حالا اعمال شود
     $deferredRow = deferredRenewalForService((string)$from_id, $username);
-    if ($deferredRow && $deferredRow['status'] === 'queued' && deferredRenewalIsDue($DataUserOut)) {
+    if ($deferredRow && $deferredRow['status'] === 'queued' && (renewalIsImmediateRetry($deferredRow) || deferredRenewalIsDue($DataUserOut))) {
         if (deferredRenewalApply($deferredRow, $DataUserOut) === 'applied') {
             $freshData = $ManagePanel->DataUser($nameloc['Service_location'], $username);
             if (!empty($freshData['username'])) {
@@ -1539,7 +1539,9 @@ $infoUsage
 $infoExpire
 
 🚫 برای قطع دسترسی دیگران و تغییر لینک اشتراک، دکمه «⛔️ قطع دسترسی» را بزنید.";
-    if (!empty($deferredRow) && $deferredRow['status'] === 'queued') {
+    if (!empty($deferredRow) && $deferredRow['status'] === 'queued' && renewalIsImmediateRetry($deferredRow)) {
+        $textinfo .= "\n\n⏳ تمدید این سرویس ثبت شده و به محض پاسخ دادن سرور به‌صورت خودکار اعمال می‌شود.";
+    } elseif (!empty($deferredRow) && $deferredRow['status'] === 'queued') {
         $textinfo .= "\n\n⏳ این سرویس یک تمدید در صف دارد که پس از اتمام حجم یا زمان فعلی به‌صورت خودکار اعمال می‌شود.";
         $kbDeferred = json_decode($keyboardsetting, true);
         array_splice($kbDeferred['inline_keyboard'], count($kbDeferred['inline_keyboard']) - 1, 0, [[['text' => '❌ لغو تمدید در صف', 'callback_data' => 'cancel_deferred_' . $deferredRow['id']]]]);

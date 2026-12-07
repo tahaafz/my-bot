@@ -228,7 +228,7 @@ function reservationRunRenew(array $userRow, int $price, array $payload): array
     // دکمه‌ی تایید قبلی دیگر نباید دوباره تمدید کند
     update("user", "Processing_value_one", "none", "id", $userId);
     $ok = performServiceRenewal($userRow, $invoice, $product, $panel, $price);
-    // در صورت شکست، performServiceRenewal مبلغ را برگشت داده و به کاربر اطلاع داده است
+    // در صورت خطای پنل، تمدید در صف تلاش دوباره رفته و به کاربر اطلاع داده شده است
     return $ok ? ['ok' => true] : ['ok' => false, 'reason' => 'خطا در تمدید از سمت پنل', 'notified' => true];
 }
 
@@ -268,7 +268,9 @@ function reservationRunBuy(array $userRow, int $price, array $payload): array
 // ---------------------------------------------------------------------------
 // $deferred = true: تمدید در صف (مبلغ قبلاً گرفته شده)؛ در صورت شکست، پول برنمی‌گردد و به کاربر پیامی داده نمی‌شود
 // تا دوباره تلاش شود
-function performServiceRenewal(array $userRow, array $nameloc, array $product, array $marzban_list_get, int $priceProduct, bool $deferred = false): bool
+// $target: مقدار نهایی expire و data_limit که در تلاش قبلی حساب شده؛ تلاش دوباره همان مقدار را می‌گذارد
+// تا حجم دو بار اضافه نشود. $targetOut مقدار حساب‌شده را برمی‌گرداند.
+function performServiceRenewal(array $userRow, array $nameloc, array $product, array $marzban_list_get, int $priceProduct, bool $deferred = false, ?array $target = null, ?array &$targetOut = null): bool
 {
     global $pdo, $report_admin_id, $textbotlang, $ManagePanel;
     if (!isset($ManagePanel)) {
@@ -279,11 +281,13 @@ function performServiceRenewal(array $userRow, array $nameloc, array $product, a
     $serviceUsername = (string)$nameloc['username'];
     $usernamepanel = $serviceUsername;
 
+    // از کرون هر دقیقه دوباره تلاش می‌شود، پس آنجا یک بار کافی است
+    $dataAttempts = $deferred ? 1 : 3;
     $currentData = null;
-    for ($di = 1; $di <= 3; $di++) {
+    for ($di = 1; $di <= $dataAttempts; $di++) {
         $currentData = $ManagePanel->DataUser($nameloc['Service_location'], $serviceUsername);
         if (!empty($currentData) && isset($currentData['username'])) break;
-        if ($di < 3) sleep(1);
+        if ($di < $dataAttempts) sleep(1);
     }
     $remainingVolume = 0;
     if (!empty($currentData['data_limit'])) {
@@ -294,10 +298,9 @@ function performServiceRenewal(array $userRow, array $nameloc, array $product, a
         if ($deferred) {
             return false;
         }
-        reservationRefundBalance($from_id, $priceProduct);
+        // تمدید لغو نمی‌شود: مبلغ کسرشده می‌ماند و کرون تا موفقیت دوباره تلاش می‌کند
         update("user", "Processing_value_one", "none", "id", $from_id);
-        sendmessage($from_id, "❌ در حال حاضر امکان دریافت اطلاعات سرویس از پنل وجود ندارد.\n\nمبلغ به کیف پول شما برگشت. لطفاً چند دقیقه دیگر مجدد تلاش کنید.", null, 'HTML');
-        sendmessage($report_admin_id, "⚠️ خطا در دریافت اطلاعات سرویس (تمدید لغو شد)\n👤 یوزر: <code>$from_id</code> @$username\n🖥 پنل: {$nameloc['Service_location']}\n👤 نام کاربری پنل: <code>$usernamepanel</code>", null, 'HTML');
+        renewalQueueRetry($userRow, $nameloc, $product, $priceProduct, null, 'panel_data_unavailable');
         return false;
     }
     $preRemainGB  = round($remainingVolume / pow(1024, 3), 2);
@@ -321,24 +324,38 @@ function performServiceRenewal(array $userRow, array $nameloc, array $product, a
     sendmessage('1201211766', $text_pre_report, null, 'HTML');
 
     $modifyResult = array('status' => 'Unsuccessful', 'msg' => 'Panel Not Found');
-    $maxRetries = 5;
+    $maxRetries = $deferred ? 1 : 5;
     $data_limit = 0;
     $newDate = 0;
     if ($marzban_list_get['type'] == "marzban" || $marzban_list_get['type'] == "x-ui_single") {
-        $date = strtotime("+" . $product['Service_time'] . "day");
-        $newDate = strtotime(date("Y-m-d H:i:s", $date));
-        $renewalVolume = (int)$product['Volume_constraint'] * 1024 * 1024 * 1024;
-        $currentLimit = (int)($currentData['data_limit'] ?? 0);
         $renewMode = $marzban_list_get['renew_mode'] ?? 'addvolume';
-        if ($renewMode === 'replaceVolume') {
-            $data_limit = $renewalVolume;
+        if ($target !== null && isset($target['expire'], $target['data_limit'])) {
+            $newDate = (int)$target['expire'];
+            $data_limit = (int)$target['data_limit'];
         } else {
-            $data_limit = $currentLimit > 0 ? $currentLimit + $renewalVolume : $renewalVolume;
+            $date = strtotime("+" . $product['Service_time'] . "day");
+            $newDate = strtotime(date("Y-m-d H:i:s", $date));
+            $renewalVolume = (int)$product['Volume_constraint'] * 1024 * 1024 * 1024;
+            $currentLimit = (int)($currentData['data_limit'] ?? 0);
+            if ($renewMode === 'replaceVolume') {
+                $data_limit = $renewalVolume;
+            } else {
+                $data_limit = $currentLimit > 0 ? $currentLimit + $renewalVolume : $renewalVolume;
+            }
         }
+        $targetOut = ['expire' => $newDate, 'data_limit' => $data_limit];
         $datam = array(
             "expire" => $newDate,
             "data_limit" => $data_limit
         );
+        // اگر تلاش قبلی در پنل اعمال شده ولی جوابش نرسیده بود، دوباره اعمال نمی‌شود
+        $alreadyApplied = $target !== null
+            && (int)($currentData['expire'] ?? 0) === $newDate
+            && (int)($currentData['data_limit'] ?? 0) === $data_limit;
+        if ($alreadyApplied) {
+            $modifyResult = ['status' => 'successful'];
+            $maxRetries = 0;
+        }
         for ($attempt = 1; $attempt <= $maxRetries; $attempt++) {
             $modifyResult = $ManagePanel->Modifyuser($serviceUsername, $nameloc['Service_location'], $datam);
             if (is_array($modifyResult) && ($modifyResult['status'] ?? '') === 'successful') {
@@ -348,7 +365,7 @@ function performServiceRenewal(array $userRow, array $nameloc, array $product, a
                 sleep(3);
             }
         }
-        if ($renewMode === 'replaceVolume' && is_array($modifyResult) && ($modifyResult['status'] ?? '') === 'successful') {
+        if (!$alreadyApplied && $renewMode === 'replaceVolume' && is_array($modifyResult) && ($modifyResult['status'] ?? '') === 'successful') {
             $ManagePanel->ResetUserDataUsage($nameloc['Service_location'], $serviceUsername);
         }
     }
@@ -356,11 +373,8 @@ function performServiceRenewal(array $userRow, array $nameloc, array $product, a
         if ($deferred) {
             return false;
         }
-        reservationRefundBalance($from_id, $priceProduct);
         $msgPanel = is_array($modifyResult) ? ($modifyResult['msg'] ?? 'خطای نامشخص پنل') : 'پاسخ نامعتبر از پنل';
-        $msgPanel = htmlspecialchars((string) $msgPanel, ENT_QUOTES, 'UTF-8');
-        sendmessage($from_id, "❌ تمدید سرویس در پنل انجام نشد و مبلغ به کیف پول شما برگشت.\n\nلطفا مجدد امتحان کنید", null, 'HTML');
-        sendmessage($report_admin_id, "⚠️ خطا در تمدید سرویس\n\n👤 یوزر: <code>$from_id</code> @$username\n🖥 پنل: {$nameloc['Service_location']}\n👤 نام کاربری پنل: <code>$usernamepanel</code>\n❌ خطای پنل: <code>$msgPanel</code>", null, 'HTML');
+        renewalQueueRetry($userRow, $nameloc, $product, $priceProduct, $targetOut, (string)$msgPanel);
         return false;
     }
     $keyboardextendfnished = json_encode([
@@ -438,6 +452,34 @@ function performServiceRenewal(array $userRow, array $nameloc, array $product, a
 // منطق مشترک خرید سرویس جدید. مبلغ قبلاً از کیف پول کسر شده است؛
 // در صورت شکست ساخت، مبلغ برگشت داده می‌شود.
 // ---------------------------------------------------------------------------
+// ساخت کاربر در پنل با تلاش دوباره. اگر پاسخ پنل گم شده ولی کاربر ساخته شده باشد، همان کاربر استفاده می‌شود.
+function createPanelUserWithRetry(string $location, string $username, array $data, int $attempts = 3): array
+{
+    global $ManagePanel;
+    if (!isset($ManagePanel)) {
+        $ManagePanel = new ManagePanel();
+    }
+    $last = ['status' => 'Unsuccessful', 'msg' => 'no attempt'];
+    for ($i = 1; $i <= $attempts; $i++) {
+        $out = $ManagePanel->createUser($location, $username, $data);
+        if (is_array($out) && !empty($out['username'])) {
+            return $out;
+        }
+        $last = is_array($out) ? $out : ['status' => 'Unsuccessful', 'msg' => 'empty or unexpected response from panel'];
+        sleep(2);
+        $existing = $ManagePanel->DataUser($location, $username);
+        if (is_array($existing) && !empty($existing['username'])) {
+            return [
+                'status' => 'successful',
+                'username' => $existing['username'],
+                'subscription_url' => $existing['subscription_url'] ?? '',
+                'configs' => $existing['links'] ?? ($existing['configs'] ?? []),
+            ];
+        }
+    }
+    return $last;
+}
+
 function performServicePurchase(array $userRow, array $marzban_list_get, array $info_product, string $username_ac, int $priceproduct, ?string $discountCode = null): bool
 {
     global $pdo, $admin_ids, $textbotlang, $ManagePanel;
@@ -482,24 +524,25 @@ function performServicePurchase(array $userRow, array $marzban_list_get, array $
         'expire' => strtotime(date("Y-m-d H:i:s", $expireAt)),
         'data_limit' => $info_product['Volume_constraint'] * pow(1024, 3),
     );
-    $dataoutput = $ManagePanel->createUser($location, $username_ac, $datac);
+    $dataoutput = createPanelUserWithRetry($location, $username_ac, $datac);
     if (empty($dataoutput['username'])) {
-        reservationRefundBalance($from_id, $priceproduct);
-        $pdo->prepare("DELETE FROM invoice WHERE id_invoice = ? AND id_user = ?")->execute([$randomString, $from_id]);
-        $errMsg = json_encode($dataoutput['msg'] ?? null, JSON_UNESCAPED_UNICODE);
-        sendmessage($from_id, $textbotlang['users']['sell']['ErrorConfig'], mainMenuKeyboard($from_id), 'HTML');
-        $texterros = "
-⭕️ یک کاربر قصد دریافت اکانت داشت که ساخت کانفیگ با خطا مواجه شده و به کاربر کانفیگ داده نشد
-✍️ دلیل خطا :
-{$errMsg}
-آیدی کابر : $from_id
-نام کاربری کاربر : @$username";
-        foreach ((array)$admin_ids as $admin) {
-            sendmessage($admin, $texterros, null, 'HTML');
-        }
+        // خرید لغو نمی‌شود: مبلغ کسرشده می‌ماند و کرون تا ساخته شدن سرویس دوباره تلاش می‌کند
+        purchaseQueueRetry($userRow, $marzban_list_get, $info_product, $username_ac, $randomString, $priceproduct, $discountCode, (string)json_encode($dataoutput['msg'] ?? null, JSON_UNESCAPED_UNICODE));
         step('home', $from_id);
         return false;
     }
+    purchaseDeliver($userRow, $location, $info_product, $username_ac, $priceproduct, $discountCode, $dataoutput, $randomString);
+    step('home', $from_id);
+    return true;
+}
+
+// بعد از ساخت سرویس در پنل: ثبت کد تخفیف، پورسانت، ارسال کانفیگ و گزارش
+function purchaseDeliver(array $userRow, string $location, array $info_product, string $username_ac, int $priceproduct, ?string $discountCode, array $dataoutput, string $randomString): void
+{
+    global $pdo, $textbotlang;
+    $from_id = (string)$userRow['id'];
+    $username = (string)($userRow['username'] ?? '');
+    $setting = select("setting", "*");
     if ($discountCode !== null && $discountCode !== '') {
         $pdo->prepare("UPDATE DiscountSell SET usedDiscount = usedDiscount + 1 WHERE codeDiscount = ?")->execute([$discountCode]);
         $text_report = "⭕️ یک کاربر با نام کاربری @$username  و آیدی عددی $from_id از کد تخفیف {$discountCode} استفاده کرد.";
@@ -598,8 +641,115 @@ $link_config
     if (!empty($setting['Channel_Report'])) {
         sendmessage($setting['Channel_Report'], $text_report, null, 'HTML');
     }
-    step('home', $from_id);
-    return true;
+}
+
+// ---------------------------------------------------------------------------
+// خریدی که به خاطر خطای پنل ساخته نشد: مبلغ کسرشده می‌ماند، فاکتور با وضعیت creating
+// نگه داشته می‌شود و کرون هر دقیقه تا ساخته شدن سرویس دوباره تلاش می‌کند.
+// ---------------------------------------------------------------------------
+function purchaseQueueRetry(array $userRow, array $panel, array $product, string $username_ac, string $invoiceId, int $price, ?string $discountCode, string $reason): int
+{
+    global $pdo, $admin_ids;
+    reservationEnsureTable();
+    $userId = (string)$userRow['id'];
+    $pdo->prepare("UPDATE invoice SET Status = 'creating' WHERE id_invoice = ? AND id_user = ?")->execute([$invoiceId, $userId]);
+    $payload = [
+        'invoice' => $invoiceId,
+        'username_ac' => $username_ac,
+        'location' => (string)$panel['name_panel'],
+        'product' => deferredRenewalProductSnapshot($product),
+        'discount_code' => $discountCode,
+        'first_failed_at' => time(),
+        'last_error' => mb_substr($reason, 0, 300),
+    ];
+    $now = time();
+    $pdo->prepare("INSERT INTO reservation (id_user, type, price, payload, status, note, created_at, updated_at) VALUES (?, 'buy_retry', ?, ?, 'queued', ?, ?, ?)")
+        ->execute([$userId, $price, json_encode($payload, JSON_UNESCAPED_UNICODE), mb_substr($reason, 0, 250), $now, $now]);
+    $id = (int)$pdo->lastInsertId();
+
+    sendmessage($userId, "⏳ سرور در حال حاضر پاسخ نمی‌دهد.\n\n✅ خرید شما ثبت شده و مبلغ آن محفوظ است؛ به محض در دسترس شدن سرور، سرویس ساخته و برای شما ارسال می‌شود. نیازی به خرید دوباره نیست.", mainMenuKeyboard($userId), 'HTML');
+    $tg = htmlspecialchars((string)($userRow['username'] ?? ''), ENT_QUOTES, 'UTF-8');
+    $text = "⚠️ ساخت سرویس با خطای پنل مواجه شد و در صف تلاش دوباره قرار گرفت (خرید لغو نمی‌شود)\n\n👤 یوزر: <code>{$userId}</code> @{$tg}\n🖥 پنل: " . htmlspecialchars((string)$panel['name_panel'], ENT_QUOTES, 'UTF-8') . "\n👤 نام کاربری پنل: <code>" . htmlspecialchars($username_ac, ENT_QUOTES, 'UTF-8') . "</code>\n❌ خطا: <code>" . htmlspecialchars($reason, ENT_QUOTES, 'UTF-8') . "</code>";
+    foreach ((array)$admin_ids as $admin) {
+        sendmessage($admin, $text, null, 'HTML');
+    }
+    return $id;
+}
+
+// خروجی: created | retry | busy
+function purchaseRetryApply(array $row): string
+{
+    global $pdo, $admin_ids;
+    $id = (int)$row['id'];
+    if (!reservationSetStatus($id, 'processing', null, 'queued')) {
+        return 'busy';
+    }
+    $payload = json_decode((string)$row['payload'], true) ?: [];
+    $userId = (string)$row['id_user'];
+    $location = (string)($payload['location'] ?? '');
+    $username_ac = (string)($payload['username_ac'] ?? '');
+    $product = (array)($payload['product'] ?? []);
+    $userRow = select("user", "*", "id", $userId, "select");
+    $panel = select("marzban_panel", "*", "name_panel", $location, "select");
+    $created = null;
+    if ($userRow && $panel && (int)($panel['status'] ?? 1) === 1) {
+        // مدت سرویس از لحظه‌ی ساخته شدن حساب می‌شود
+        $datac = [
+            'expire' => strtotime("+" . (int)($product['Service_time'] ?? 0) . " days"),
+            'data_limit' => (float)($product['Volume_constraint'] ?? 0) * pow(1024, 3),
+        ];
+        $out = createPanelUserWithRetry($location, $username_ac, $datac, 1);
+        if (!empty($out['username'])) {
+            $created = $out;
+        } else {
+            $payload['last_error'] = mb_substr((string)json_encode($out['msg'] ?? null, JSON_UNESCAPED_UNICODE), 0, 300);
+        }
+    } else {
+        $payload['last_error'] = 'panel_unavailable';
+    }
+    if ($created === null) {
+        if (empty($payload['admin_alerted']) && time() - (int)($payload['first_failed_at'] ?? time()) >= DEFERRED_ADMIN_ALERT_SECONDS) {
+            $payload['admin_alerted'] = time();
+            foreach ((array)$admin_ids as $admin) {
+                sendmessage($admin, "⚠️ ساخت سرویس بیش از ۳۰ دقیقه است که به خاطر خطای پنل انجام نشده و همچنان در حال تلاش است\n\n🪪 آیدی: <code>{$userId}</code>\n👤 نام کاربری پنل: <code>" . htmlspecialchars($username_ac, ENT_QUOTES, 'UTF-8') . "</code>\n❌ دلیل: " . htmlspecialchars((string)$payload['last_error'], ENT_QUOTES, 'UTF-8'), null, 'HTML');
+            }
+        }
+        $pdo->prepare("UPDATE reservation SET status = 'queued', payload = ?, updated_at = ? WHERE id = ? AND status = 'processing'")
+            ->execute([json_encode($payload, JSON_UNESCAPED_UNICODE), time(), $id]);
+        return 'retry';
+    }
+    $pdo->prepare("UPDATE invoice SET Status = 'active', time_sell = ? WHERE id_invoice = ? AND id_user = ?")
+        ->execute([jdate('Y/m/d'), (string)($payload['invoice'] ?? ''), $userId]);
+    $pdo->prepare("UPDATE reservation SET status = 'done', updated_at = ? WHERE id = ?")->execute([time(), $id]);
+    $discount = isset($payload['discount_code']) && $payload['discount_code'] !== '' ? (string)$payload['discount_code'] : null;
+    purchaseDeliver($userRow, $location, $product, $username_ac, (int)$row['price'], $discount, $created, bin2hex(random_bytes(2)));
+    return 'created';
+}
+
+function processPurchaseRetries(int $limit = 50): array
+{
+    global $pdo;
+    $counts = [];
+    try {
+        reservationEnsureTable();
+        $pdo->prepare("UPDATE reservation SET status = 'queued', updated_at = ? WHERE type = 'buy_retry' AND status = 'processing' AND updated_at < ?")
+            ->execute([time(), time() - DEFERRED_STALE_PROCESSING]);
+        $stmt = $pdo->prepare("SELECT * FROM reservation WHERE type = 'buy_retry' AND status = 'queued' ORDER BY updated_at ASC LIMIT " . (int)$limit);
+        $stmt->execute();
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            try {
+                $r = purchaseRetryApply($row);
+            } catch (Throwable $e) {
+                error_log('purchase retry ' . $row['id'] . ' failed: ' . $e->getMessage());
+                reservationSetStatus((int)$row['id'], 'queued', null, 'processing');
+                $r = 'error';
+            }
+            $counts[$r] = ($counts[$r] ?? 0) + 1;
+        }
+    } catch (Throwable $e) {
+        error_log('processPurchaseRetries failed: ' . $e->getMessage());
+    }
+    return $counts;
 }
 
 // ---------------------------------------------------------------------------
@@ -609,8 +759,50 @@ $link_config
 // ---------------------------------------------------------------------------
 const DEFERRED_LOW_BYTES = 209715200;        // ۲۰۰ مگ یا کمتر باقی‌مانده = پایان حجم
 const DEFERRED_EXPIRE_MARGIN = 1800;         // ۳۰ دقیقه یا کمتر تا انقضا = پایان زمان
-const DEFERRED_GIVE_UP_SECONDS = 21600;      // اگر ۶ ساعت اعمال نشد، پول برگشت داده می‌شود
+const DEFERRED_ADMIN_ALERT_SECONDS = 1800;   // اگر ۳۰ دقیقه اعمال نشد، به ادمین خبر داده می‌شود (تمدید لغو نمی‌شود)
 const DEFERRED_STALE_PROCESSING = 900;       // ردیف گیرکرده در processing بعد از ۱۵ دقیقه آزاد می‌شود
+
+// تمدیدی که به خاطر خطای پنل انجام نشد: مبلغ کسرشده می‌ماند و کرون هر دقیقه تا موفقیت تلاش می‌کند
+function renewalQueueRetry(array $userRow, array $invoice, array $product, int $price, ?array $target, string $reason): int
+{
+    global $pdo, $report_admin_id;
+    reservationEnsureTable();
+    $userId = (string)$userRow['id'];
+    $serviceUsername = (string)$invoice['username'];
+    $payload = [
+        'username' => $serviceUsername,
+        'code_product' => $product['code_product'] ?? '',
+        'product' => deferredRenewalProductSnapshot($product),
+        'immediate' => true,
+        'first_failed_at' => time(),
+        'last_error' => mb_substr($reason, 0, 300),
+    ];
+    if ($target !== null) {
+        $payload['target'] = $target;
+    }
+    $now = time();
+    $pdo->prepare("INSERT INTO reservation (id_user, type, price, payload, status, note, created_at, updated_at) VALUES (?, 'renew_deferred', ?, ?, 'queued', ?, ?, ?)")
+        ->execute([$userId, $price, json_encode($payload, JSON_UNESCAPED_UNICODE), mb_substr($reason, 0, 250), $now, $now]);
+    $id = (int)$pdo->lastInsertId();
+
+    $svc = htmlspecialchars($serviceUsername, ENT_QUOTES, 'UTF-8');
+    sendmessage($userId, "⏳ سرور سرویس <code>{$svc}</code> در حال حاضر پاسخ نمی‌دهد.\n\n✅ تمدید شما ثبت شده و مبلغ آن محفوظ است؛ به محض در دسترس شدن سرور، تمدید به‌صورت خودکار انجام می‌شود و به شما اطلاع داده می‌شود. نیازی به تمدید دوباره نیست.", json_encode([
+        'inline_keyboard' => [
+            [['text' => '🏠 بازگشت به اطلاعات سرویس', 'callback_data' => 'product_' . $serviceUsername]],
+        ]
+    ]), 'HTML');
+    if (!empty($report_admin_id)) {
+        $tg = htmlspecialchars((string)($userRow['username'] ?? ''), ENT_QUOTES, 'UTF-8');
+        sendmessage($report_admin_id, "⚠️ تمدید با خطای پنل مواجه شد و در صف تلاش دوباره قرار گرفت (لغو نمی‌شود)\n\n👤 یوزر: <code>{$userId}</code> @{$tg}\n🖥 پنل: " . htmlspecialchars((string)$invoice['Service_location'], ENT_QUOTES, 'UTF-8') . "\n👤 نام کاربری پنل: <code>{$svc}</code>\n❌ خطا: <code>" . htmlspecialchars($reason, ENT_QUOTES, 'UTF-8') . "</code>", null, 'HTML');
+    }
+    return $id;
+}
+
+function renewalIsImmediateRetry(array $row): bool
+{
+    $payload = json_decode((string)($row['payload'] ?? ''), true) ?: [];
+    return !empty($payload['immediate']);
+}
 
 function deferredRenewalProductSnapshot(array $product): array
 {
@@ -758,12 +950,16 @@ function deferredRenewalApply(array $row, ?array $currentData = null): string
     if ($panel && (int)($panel['status'] ?? 1) === 1 && ($data === null || empty($data['username']))) {
         $data = $ManagePanel->DataUser($invoice['Service_location'], $serviceUsername);
     }
+    $immediate = !empty($payload['immediate']);
     if (!$panel || (int)($panel['status'] ?? 1) !== 1 || empty($data['username'])) {
+        if ($immediate) {
+            return deferredRenewalRetry($row, $payload, 'panel_unreachable');
+        }
         // وضعیت سرویس معلوم نیست؛ دقیقه‌ی بعد دوباره بررسی می‌شود (پنل قطع بودن، شمارش خطا نیست)
         reservationSetStatus($id, 'queued', 'panel_unreachable', 'processing');
         return 'retry';
     }
-    if (!deferredRenewalIsDue($data)) {
+    if (!$immediate && !deferredRenewalIsDue($data)) {
         reservationSetStatus($id, 'queued', null, 'processing');
         return 'not_due';
     }
@@ -773,14 +969,20 @@ function deferredRenewalApply(array $row, ?array $currentData = null): string
         return 'retry';
     }
     $product = (array)($payload['product'] ?? []);
-    if (!isset($payload['notified_at'])) {
+    if (!$immediate && !isset($payload['notified_at'])) {
         sendmessage($userId, "⏳ حجم یا زمان سرویس <code>{$svc}</code> به پایان رسید؛ تمدید در صف شما در حال اعمال است...", null, 'HTML');
         $payload['notified_at'] = time();
     }
-    if (performServiceRenewal($userRow, $invoice, $product, $panel, $price, true)) {
+    $targetOut = null;
+    $target = isset($payload['target']) && is_array($payload['target']) ? $payload['target'] : null;
+    if (performServiceRenewal($userRow, $invoice, $product, $panel, $price, true, $target, $targetOut)) {
         $pdo->prepare("UPDATE reservation SET status = 'done', payload = ?, updated_at = ? WHERE id = ?")
             ->execute([json_encode($payload, JSON_UNESCAPED_UNICODE), time(), $id]);
         return 'applied';
+    }
+    // مقدار نهایی حساب‌شده نگه داشته می‌شود تا تلاش بعدی حجم را دوباره اضافه نکند
+    if ($target === null && $targetOut !== null) {
+        $payload['target'] = $targetOut;
     }
     return deferredRenewalRetry($row, $payload, 'panel_modify_failed');
 }
@@ -790,13 +992,13 @@ function deferredRenewalRetry(array $row, array $payload, string $reason): strin
     global $pdo, $report_admin_id;
     $id = (int)$row['id'];
     $payload['first_failed_at'] = $payload['first_failed_at'] ?? time();
-    if (time() - (int)$payload['first_failed_at'] >= DEFERRED_GIVE_UP_SECONDS) {
-        $svc = htmlspecialchars((string)($payload['username'] ?? ''), ENT_QUOTES, 'UTF-8');
-        deferredRenewalRefund($row, 'failed', "❌ اعمال تمدید در صف سرویس <code>{$svc}</code> به دلیل خطای سرور ممکن نشد و مبلغ " . number_format((int)$row['price']) . " تومان به کیف پول شما برگشت. لطفاً دوباره تمدید کنید.");
+    // تمدید هیچ‌وقت لغو نمی‌شود؛ فقط اگر طولانی شد یک بار به ادمین خبر داده می‌شود
+    if (empty($payload['admin_alerted']) && time() - (int)$payload['first_failed_at'] >= DEFERRED_ADMIN_ALERT_SECONDS) {
+        $payload['admin_alerted'] = time();
         if (!empty($report_admin_id)) {
-            sendmessage($report_admin_id, "⚠️ تمدید در صف بعد از ۶ ساعت اعمال نشد و مبلغ برگشت داده شد\n\n🪪 آیدی: <code>{$row['id_user']}</code>\n👤 نام کاربری پنل: <code>{$svc}</code>\n❌ دلیل: {$reason}", null, 'HTML');
+            $svc = htmlspecialchars((string)($payload['username'] ?? ''), ENT_QUOTES, 'UTF-8');
+            sendmessage($report_admin_id, "⚠️ تمدید سرویس بیش از ۳۰ دقیقه است که به خاطر خطای پنل اعمال نشده و همچنان در حال تلاش است\n\n🪪 آیدی: <code>{$row['id_user']}</code>\n👤 نام کاربری پنل: <code>{$svc}</code>\n❌ دلیل: {$reason}", null, 'HTML');
         }
-        return 'refunded';
     }
     $pdo->prepare("UPDATE reservation SET status = 'queued', payload = ?, note = ?, updated_at = ? WHERE id = ? AND status = 'processing'")
         ->execute([json_encode($payload, JSON_UNESCAPED_UNICODE), $reason, time(), $id]);
@@ -834,6 +1036,10 @@ function deferredRenewalCancelByUser(string $userId, int $id): bool
 {
     global $pdo;
     reservationEnsureTable();
+    $existing = reservationById($id);
+    if (!$existing || renewalIsImmediateRetry($existing)) {
+        return false;
+    }
     $stmt = $pdo->prepare("UPDATE reservation SET status = 'cancelled', updated_at = ? WHERE id = ? AND id_user = ? AND type = 'renew_deferred' AND status = 'queued'");
     $stmt->execute([time(), $id, $userId]);
     if ($stmt->rowCount() === 0) {

@@ -48,6 +48,16 @@ try {
     @error_log('[' . date('Y-m-d H:i:s') . '] deferred renewals failed: ' . $e->getMessage() . PHP_EOL, 3, ini_get('error_log'));
 }
 
+// خریدهایی که به خاطر خطای پنل ساخته نشدند: هر دقیقه تا ساخته شدن دوباره تلاش می‌شود
+try {
+    $purchaseCounts = processPurchaseRetries();
+    if (!empty($purchaseCounts['created'])) {
+        @error_log('[' . date('Y-m-d H:i:s') . '] purchase retries ' . json_encode($purchaseCounts) . PHP_EOL, 3, ini_get('error_log'));
+    }
+} catch (Throwable $e) {
+    @error_log('[' . date('Y-m-d H:i:s') . '] purchase retries failed: ' . $e->getMessage() . PHP_EOL, 3, ini_get('error_log'));
+}
+
 // ═══════════════════════════════════════════════════════════════
 //  تنظیمات
 // ═══════════════════════════════════════════════════════════════
