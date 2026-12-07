@@ -336,17 +336,32 @@ scenario('6. Panel failure during a reserved purchase is never cancelled: built 
     mark();
     adminApproves('1004', 200000);
     $c = calls('1004');
-    check(anyText($c, 'خرید شما ثبت شده') && !anyText($c, 'خطایی در ساخت'), 'user told the purchase is kept and will be built', texts($c));
+    check(anyText($c, 'در حال ساخت است') && !anyText($c, 'خرید شما ثبت شده') && !anyText($c, 'خطایی در ساخت'), 'first only a "being built" message, no outage notice yet', texts($c));
+    check(!anyText(calls(ADMIN), 'ساخت سرویس با خطای پنل'), 'admin not bothered in the first minutes', texts(calls(ADMIN)));
     check((int)user('1004')['Balance'] === 0, 'money stays charged', user('1004')['Balance']);
     $inv = invoices('1004');
     check(count($inv) === 1 && ($inv[0]['Status'] ?? $inv[0]['status'] ?? '') === 'creating', 'invoice kept as creating', $inv);
     $q = one("SELECT * FROM reservation WHERE id_user = '1004' AND type = 'buy_retry'");
     check($q && $q['status'] === 'queued', 'queued for retry', $q);
+    mark();
     runCron();
-    check(one("SELECT status FROM reservation WHERE id_user = '1004' AND type = 'buy_retry'")['status'] === 'queued', 'still waiting while the panel fails');
+    check(one("SELECT status FROM reservation WHERE id_user = '1004' AND type = 'buy_retry'")['status'] === 'queued' && !anyText(calls('1004'), 'خرید شما ثبت شده'), 'still waiting quietly before 3 minutes');
+    $payload = json_decode($q['payload'], true);
+    $payload['first_failed_at'] = time() - 200;
+    q("UPDATE reservation SET payload = ? WHERE id = ?", [json_encode($payload, JSON_UNESCAPED_UNICODE), $q['id']]);
+    mark();
+    runCron();
+    check(anyText(calls('1004'), 'خرید شما ثبت شده'), 'after 3 minutes the user is told the server is not responding', texts(calls('1004')));
+    check(anyText(calls(ADMIN), 'ساخت سرویس با خطای پنل'), 'and the admin gets the error', texts(calls(ADMIN)));
+    mark();
+    runCron();
+    check(!anyText(calls('1004'), 'خرید شما ثبت شده') && !anyText(calls(ADMIN), 'ساخت سرویس با خطای پنل'), 'notices sent only once');
     unlink($PANEL_STATE . '.fail');
     mark();
     runCron();
+    $edits = array_filter(calls(), fn($x) => $x['method'] === 'editmessagetext');
+    check(anyText($edits, 'سرویس شما ساخته شد') && anyText($edits, 'سرور در دسترس قرار گرفت'), 'user waiting and outage messages updated', texts(calls()));
+    check(anyText($edits, 'برطرف شد'), 'admin error message marked resolved', texts(calls()));
     $inv = invoices('1004');
     check(one("SELECT status FROM reservation WHERE id_user = '1004' AND type = 'buy_retry'")['status'] === 'done' && ($inv[0]['Status'] ?? $inv[0]['status'] ?? '') === 'active', 'built and activated once the panel is back', $inv);
     check(anyText(calls('1004'), 'سرویس با موفقیت ایجاد شد'), 'user gets the config', texts(calls('1004')));
@@ -895,6 +910,54 @@ scenario('36. Buy button asks a user who already has a service: renew it or buy 
     mark();
     callback('1043', 'extend_svc1043');
     check(in_array('serviceextendselect_p1', buttons(calls('1043')), true) || anyText(calls('1043'), 'تمدید'), 'renew opens the renewal of that service', [texts(calls('1043')), buttons(calls('1043'))]);
+});
+
+scenario('37. Buy button: the "being built" message is updated when the service is ready', function () {
+    global $PANEL_STATE;
+    seedUser('1044', 500000);
+    startPurchase('1044');
+    mark();
+    callback('1044', 'confirmandgetservice');
+    $edits = array_values(array_filter(calls('1044'), fn($x) => $x['method'] === 'editmessagetext' && (string)($x['params']['message_id'] ?? '') === '55'));
+    check(anyText($edits, 'سرویس شما ساخته شد'), 'built at once: waiting message turned into "ready"', texts(calls('1044')));
+    seedUser('1045', 500000);
+    startPurchase('1045');
+    touch($PANEL_STATE . '.fail');
+    mark();
+    callback('1045', 'confirmandgetservice');
+    check(!anyText(calls('1045'), 'خرید شما ثبت شده'), 'panel failing: no outage notice right away', texts(calls('1045')));
+    unlink($PANEL_STATE . '.fail');
+    mark();
+    runCron();
+    $edits = array_values(array_filter(calls('1045'), fn($x) => $x['method'] === 'editmessagetext' && (string)($x['params']['message_id'] ?? '') === '55'));
+    check(anyText($edits, 'سرویس شما ساخته شد') && anyText(calls('1045'), 'سرویس با موفقیت ایجاد شد'), 'built by cron: same waiting message updated and config sent', texts(calls('1045')));
+});
+
+scenario('38. A queued renewal with plenty left is not asked about every minute, but still applied as soon as it is due', function () {
+    openReplaceInvoice('1046', 'svc1046', 500000);
+    callback('1046', 'confirmdeferred-p1');
+    setPanelUser('svc1046', ['expire' => time() + 5 * 86400]);
+    runCron();
+    $p = json_decode(deferredRow('1046')['payload'], true);
+    check(deferredRow('1046')['status'] === 'queued' && (int)($p['next_check_at'] ?? 0) > time() + 500, '9 GB and 5 days left: next check in 10 minutes', $p);
+    setPanelUser('svc1046', ['used_traffic' => 10 * 1024 ** 3]);
+    runCron();
+    check(deferredRow('1046')['status'] === 'done' && (int)panelState()['svc1046']['data_limit'] === 30 * 1024 ** 3, 'volume ran out: the regular service check applies it right away', deferredRow('1046'));
+});
+
+scenario('39. A service missing on the panel does not pause the other renewals on that panel', function () {
+    global $PANEL_STATE;
+    openReplaceInvoice('1047', 'svc1047', 500000);
+    callback('1047', 'confirmdeferred-p1');
+    openReplaceInvoice('1048', 'svc1048', 500000);
+    callback('1048', 'confirmdeferred-p1');
+    $state = panelState();
+    unset($state['svc1047']);
+    file_put_contents($PANEL_STATE, json_encode($state));
+    q("UPDATE reservation SET updated_at = 1 WHERE id = ?", [deferredRow('1047')['id']]);
+    setPanelUser('svc1048', ['used_traffic' => 10 * 1024 ** 3]);
+    runCron();
+    check(deferredRow('1048')['status'] === 'done', '"user not found" is a real answer, not an outage: the next renewal still applied', deferredRow('1048'));
 });
 
 // ---------------------------------------------------------------------------

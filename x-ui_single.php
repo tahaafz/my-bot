@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/panel_timeouts.php';
 require_once __DIR__ . '/../../env/config.php';
 
 function xui_cookie_path(string $url = 'default'): string {
@@ -44,7 +45,8 @@ function login($url,$username,$password,$force = false){
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_ENCODING => '',
         CURLOPT_MAXREDIRS => 10,
-        CURLOPT_TIMEOUT_MS => 4000,
+        CURLOPT_CONNECTTIMEOUT => PANEL_CONNECT_TIMEOUT,
+        CURLOPT_TIMEOUT => PANEL_TIMEOUT,
         CURLOPT_FOLLOWLOCATION => true,
         CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
         CURLOPT_CUSTOMREQUEST => 'POST',
@@ -75,8 +77,8 @@ function xui_request(array $panel, string $method, string $path, $postFields = n
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_ENCODING => '',
             CURLOPT_MAXREDIRS => 10,
-            CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_TIMEOUT => 30,
+            CURLOPT_CONNECTTIMEOUT => PANEL_CONNECT_TIMEOUT,
+            CURLOPT_TIMEOUT => PANEL_TIMEOUT,
             CURLOPT_FOLLOWLOCATION => true,
             CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
             CURLOPT_CUSTOMREQUEST => $method,
@@ -89,7 +91,7 @@ function xui_request(array $panel, string $method, string $path, $postFields = n
             $options[CURLOPT_POSTFIELDS] = $postFields;
         }
         curl_setopt_array($curl, $options);
-        $raw = curl_exec($curl);
+        $raw = panelCurlExec($curl);
         $error = curl_error($curl);
         $httpCode = (int)curl_getinfo($curl, CURLINFO_HTTP_CODE);
         curl_close($curl);

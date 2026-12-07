@@ -37,6 +37,12 @@ if ($cronLock && !flock($cronLock, LOCK_EX | LOCK_NB)) {
     exit;
 }
 
+// پنل ممکن است کند باشد: هر بخش بعد از این چند ثانیه کار جدیدی شروع نمی‌کند و بقیه به اجرای بعد می‌رود،
+// تا یک بخش کند بقیه‌ی بخش‌ها (تمدید، ساخت خرید، بررسی حجم و زمان) را عقب نیندازد
+const CRON_BUDGET_DEFERRED   = 40;
+const CRON_BUDGET_PURCHASE   = 20;
+const CRON_BUDGET_LIVE_CHECK = 40;
+
 require_once __DIR__ . '/../../env/config.php';
 require_once __DIR__ . '/apipanel.php';
 require_once __DIR__ . '/panels.php';
@@ -46,7 +52,7 @@ require_once __DIR__ . '/reservation.php';
 
 // تمدیدهای «پایان دوره»: قبل از بررسی‌های معمول، هر دقیقه برای همه‌ی سرویس‌های در صف
 try {
-    $deferredCounts = processDueDeferredRenewals();
+    $deferredCounts = processDueDeferredRenewals(100, CRON_BUDGET_DEFERRED);
     if (!empty($deferredCounts['applied']) || !empty($deferredCounts['refunded'])) {
         @error_log('[' . date('Y-m-d H:i:s') . '] deferred renewals ' . json_encode($deferredCounts) . PHP_EOL, 3, ini_get('error_log'));
     }
@@ -56,7 +62,7 @@ try {
 
 // خریدهایی که به خاطر خطای پنل ساخته نشدند: هر دقیقه تا ساخته شدن دوباره تلاش می‌شود
 try {
-    $purchaseCounts = processPurchaseRetries();
+    $purchaseCounts = processPurchaseRetries(50, CRON_BUDGET_PURCHASE);
     if (!empty($purchaseCounts['created'])) {
         @error_log('[' . date('Y-m-d H:i:s') . '] purchase retries ' . json_encode($purchaseCounts) . PHP_EOL, 3, ini_get('error_log'));
     }
@@ -149,6 +155,7 @@ foreach ($rows as $row) {
 }
 
 $ManagePanel = new ManagePanel();
+$liveCheckStartedAt = time();
 
 // ═══════════════════════════════════════════════════════════════
 //  ۴. پردازش پنل به پنل
@@ -190,13 +197,12 @@ foreach ($byPanel as $panelName => $invoices) {
         try {
             // ── دریافت اطلاعات از پنل ────────────────────────────
             // پنلی که در همین اجرا جواب نداده دوباره صدا زده نمی‌شود؛ دقیقه‌ی بعد بررسی می‌شود
-            if (reservationPanelSkipped((string)$panelName)) {
+            if (reservationPanelSkipped((string)$panelName) || time() - $liveCheckStartedAt >= CRON_BUDGET_LIVE_CHECK) {
                 $pdo->prepare("UPDATE invoice SET live_check_locked_at = NULL WHERE id_invoice = ?")->execute([$inv]);
                 continue;
             }
-            $startedAt = microtime(true);
             $ud = $ManagePanel->DataUser($panelName, $uname);
-            reservationNotePanelResponse((string)$panelName, $ud, $startedAt);
+            reservationNotePanelResponse((string)$panelName, $ud);
 
             if (empty($ud['username'])) {
                 $errMsg  = strtolower((string)($ud['msg'] ?? ''));
@@ -264,6 +270,14 @@ foreach ($byPanel as $panelName => $invoices) {
                     goto unlock;
                 }
                 continue;
+            }
+
+            // تمدید در صفِ این سرویس اگر موعدش رسیده، با همین اطلاعات و بدون درخواست دوباره به پنل اعمال می‌شود
+            if (deferredRenewalIsDue($ud)) {
+                $queuedRenewal = deferredRenewalForService((string)$userId, (string)$uname);
+                if ($queuedRenewal && $queuedRenewal['status'] === 'queued' && deferredRenewalApply($queuedRenewal, $ud) === 'applied') {
+                    goto unlock;
+                }
             }
 
             $data_limit   = (int)($ud['data_limit']   ?? 0);

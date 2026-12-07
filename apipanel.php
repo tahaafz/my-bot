@@ -1,5 +1,6 @@
 <?php
 require_once 'functions.php';
+require_once __DIR__ . '/panel_timeouts.php';
 require_once __DIR__ . '/../../env/config.php';
 #-----------------------------#
 function token_panel($url_panel, $username_panel, $password_panel){
@@ -11,8 +12,8 @@ function token_panel($url_panel, $username_panel, $password_panel){
     $options = array(
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_POST => true,
-        CURLOPT_TIMEOUT => 40, // Total time in seconds to wait for the request
-        CURLOPT_CONNECTTIMEOUT => 20, // Time in seconds to wait while trying to connect
+        CURLOPT_TIMEOUT => PANEL_TIMEOUT, // Total time in seconds to wait for the request
+        CURLOPT_CONNECTTIMEOUT => PANEL_CONNECT_TIMEOUT, // Time in seconds to wait while trying to connect
         CURLOPT_POSTFIELDS => http_build_query($data_token),
         CURLOPT_HTTPHEADER => array(
             'Content-Type: application/x-www-form-urlencoded',
@@ -23,7 +24,7 @@ function token_panel($url_panel, $username_panel, $password_panel){
 
     $curl_token = curl_init($url_get_token);
     curl_setopt_array($curl_token, $options);
-    $token = curl_exec($curl_token);
+    $token = panelCurlExec($curl_token);
     if (curl_error($curl_token)) {
         $token = [];
         $token['error'] = curl_error($curl_token);
@@ -48,8 +49,8 @@ function getuser($usernameac,$location)
     $url =  $marzban_list_get['url_panel'].'/api/user/' . $usernameac;
     $header_value = 'Bearer ';
     $ch = curl_init();
-    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 20);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, PANEL_CONNECT_TIMEOUT);
+    curl_setopt($ch, CURLOPT_TIMEOUT, PANEL_TIMEOUT);
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_HTTPGET, true);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
@@ -60,7 +61,7 @@ function getuser($usernameac,$location)
     curl_setopt($ch, CURLOPT_CAINFO, "fullchain.cer");
     
     
-    $output = curl_exec($ch);
+    $output = panelCurlExec($ch);
 
     curl_close($ch);
     $data_useer = json_decode($output, true);
@@ -75,8 +76,8 @@ function ResetUserDataUsage($usernameac,$location)
     $url =  $marzban_list_get['url_panel'].'/api/user/' . $usernameac.'/reset';
     $header_value = 'Bearer ';
     $ch = curl_init();
-    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, PANEL_CONNECT_TIMEOUT);
+    curl_setopt($ch, CURLOPT_TIMEOUT, PANEL_TIMEOUT);
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_POST , true);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
@@ -86,7 +87,7 @@ function ResetUserDataUsage($usernameac,$location)
     ));
     curl_setopt($ch, CURLOPT_CAINFO, "fullchain.cer");
 
-    $output = curl_exec($ch);
+    $output = panelCurlExec($ch);
     curl_close($ch);
     $data_useer = json_decode($output, true);
     return $data_useer;
@@ -135,8 +136,8 @@ if(isset($nameprotocol['vless']) && $marzban_list_get['flow'] == "flowon"){
     $payload = json_encode($data);
 
     $ch = curl_init();
-    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, PANEL_CONNECT_TIMEOUT);
+    curl_setopt($ch, CURLOPT_TIMEOUT, PANEL_TIMEOUT);
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_POST, true);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
@@ -148,7 +149,7 @@ if(isset($nameprotocol['vless']) && $marzban_list_get['flow'] == "flowon"){
     curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
     curl_setopt($ch, CURLOPT_CAINFO, "fullchain.cer");
 
-    $response = curl_exec($ch);
+    $response = panelCurlExec($ch);
     curl_close($ch);
 
     return $response;
@@ -162,8 +163,8 @@ function Get_System_Stats($location){
     $header_value = 'Bearer ';
 
     $ch = curl_init();
-    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 20);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, PANEL_CONNECT_TIMEOUT);
+    curl_setopt($ch, CURLOPT_TIMEOUT, PANEL_TIMEOUT);
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_HTTPGET, true);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
@@ -173,7 +174,7 @@ function Get_System_Stats($location){
     ));
     curl_setopt($ch, CURLOPT_CAINFO, "fullchain.cer");
 
-    $output = curl_exec($ch);
+    $output = panelCurlExec($ch);
     curl_close($ch);
     $Get_System_Stats = json_decode($output, true);
     return $Get_System_Stats;
@@ -188,8 +189,8 @@ function removeuser($location,$username)
     $header_value = 'Bearer ';
 
     $ch = curl_init();
-    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, PANEL_CONNECT_TIMEOUT);
+    curl_setopt($ch, CURLOPT_TIMEOUT, PANEL_TIMEOUT);
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'DELETE');
     curl_setopt($ch, CURLOPT_HTTPGET, true);
@@ -200,7 +201,7 @@ function removeuser($location,$username)
     ));
     curl_setopt($ch, CURLOPT_CAINFO, "fullchain.cer");
 
-    $output = curl_exec($ch);
+    $output = panelCurlExec($ch);
     curl_close($ch);
     $data_useer = json_decode($output, true);
     return $data_useer;
@@ -227,15 +228,15 @@ function Modifyuser($location,$username,array $data)
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
     curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'PUT');
     curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
-    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+    curl_setopt($ch, CURLOPT_TIMEOUT, PANEL_TIMEOUT);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, PANEL_CONNECT_TIMEOUT);
     $headers = array();
     $headers[] = 'Accept: application/json';
     $headers[] = 'Authorization: Bearer '.$panel_apikey;
     $headers[] = 'Content-Type: application/json';
     curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
     curl_setopt($ch, CURLOPT_CAINFO, "fullchain.cer");
-    $result = curl_exec($ch);
+    $result = panelCurlExec($ch);
     curl_close($ch);
     $data_useer = json_decode($result, true);
     return $data_useer;
@@ -253,8 +254,8 @@ function revoke_sub($username,$location)
     $header_value = 'Bearer ';
 
     $ch = curl_init();
-    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, PANEL_CONNECT_TIMEOUT);
+    curl_setopt($ch, CURLOPT_TIMEOUT, PANEL_TIMEOUT);
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_POST , true);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
@@ -264,7 +265,7 @@ function revoke_sub($username,$location)
     ));
     curl_setopt($ch, CURLOPT_CAINFO, "fullchain.cer");
 
-    $output = curl_exec($ch);
+    $output = panelCurlExec($ch);
     curl_close($ch);
     $data_useer = json_decode($output, true);
     return $data_useer;

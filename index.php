@@ -2744,7 +2744,7 @@ if($user['trusteduser'] > 0) {
     }
     Editmessagetext($from_id, $message_id, "⏳ سرویس شما در حال ساخت است، لطفاً چند لحظه صبر کنید...", null);
     reservationClearPending((string)$from_id, 'buy');
-    performServicePurchase($user, $marzban_list_get, $info_product, (string)$user['Processing_value_tow'], $priceproduct, $discountCodeUsed);
+    performServicePurchase($user, $marzban_list_get, $info_product, (string)$user['Processing_value_tow'], $priceproduct, $discountCodeUsed, (int)$message_id);
 } elseif ($datain == "aptdc") {
     sendmessage($from_id, $textbotlang['users']['Discount']['getcodesell'], $backuser, 'HTML');
     step('getcodesellDiscount', $from_id);
