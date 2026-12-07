@@ -111,13 +111,15 @@ function reservationCreateAndNotify(array $userRow, string $type, int $price, ar
 
 // وقتی کاربر خودش همان خرید/تمدید را مستقیم انجام می‌دهد، رزرو مشابه کنار گذاشته می‌شود
 // تا بعد از شارژ بعدی دوباره اجرا نشود
-function reservationClearPending(string $userId, string $type, ?string $serviceUsername = null): void
+function reservationClearPending(string $userId, $type, ?string $serviceUsername = null): void
 {
     global $pdo;
     try {
         reservationEnsureTable();
-        $stmt = $pdo->prepare("SELECT id, payload FROM reservation WHERE id_user = ? AND type = ? AND status = 'pending'");
-        $stmt->execute([$userId, $type]);
+        $types = (array)$type;
+        $in = implode(',', array_fill(0, count($types), '?'));
+        $stmt = $pdo->prepare("SELECT id, payload FROM reservation WHERE id_user = ? AND type IN ($in) AND status = 'pending'");
+        $stmt->execute(array_merge([$userId], $types));
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
             $payload = json_decode((string)$row['payload'], true) ?: [];
             if ($serviceUsername !== null && (string)($payload['username'] ?? '') !== $serviceUsername) {
@@ -175,6 +177,11 @@ function processPendingReservation($userId): void
         $payload = json_decode((string)$reservation['payload'], true) ?: [];
         if ($reservation['type'] === 'renew') {
             $result = reservationRunRenew($userRow, $price, $payload);
+        } elseif ($reservation['type'] === 'renew_deferred') {
+            $result = reservationRunDeferred($userRow, $price, $payload, $reservationId);
+            if ($result['ok']) {
+                return; // ردیف به وضعیت queued رفته است
+            }
         } elseif ($reservation['type'] === 'buy') {
             $result = reservationRunBuy($userRow, $price, $payload);
         } else {
@@ -259,7 +266,9 @@ function reservationRunBuy(array $userRow, int $price, array $payload): array
 // منطق مشترک تمدید (هم برای تمدید مستقیم و هم رزرو). مبلغ قبلاً از کیف پول کسر شده است؛
 // در صورت شکست، مبلغ برگشت داده می‌شود. خروجی: موفق/ناموفق
 // ---------------------------------------------------------------------------
-function performServiceRenewal(array $userRow, array $nameloc, array $product, array $marzban_list_get, int $priceProduct): bool
+// $deferred = true: تمدید در صف (مبلغ قبلاً گرفته شده)؛ در صورت شکست، پول برنمی‌گردد و به کاربر پیامی داده نمی‌شود
+// تا دوباره تلاش شود
+function performServiceRenewal(array $userRow, array $nameloc, array $product, array $marzban_list_get, int $priceProduct, bool $deferred = false): bool
 {
     global $pdo, $report_admin_id, $textbotlang, $ManagePanel;
     if (!isset($ManagePanel)) {
@@ -282,6 +291,9 @@ function performServiceRenewal(array $userRow, array $nameloc, array $product, a
     }
     $dataFetched = !empty($currentData) && isset($currentData['username']);
     if (!$dataFetched) {
+        if ($deferred) {
+            return false;
+        }
         reservationRefundBalance($from_id, $priceProduct);
         update("user", "Processing_value_one", "none", "id", $from_id);
         sendmessage($from_id, "❌ در حال حاضر امکان دریافت اطلاعات سرویس از پنل وجود ندارد.\n\nمبلغ به کیف پول شما برگشت. لطفاً چند دقیقه دیگر مجدد تلاش کنید.", null, 'HTML');
@@ -341,6 +353,9 @@ function performServiceRenewal(array $userRow, array $nameloc, array $product, a
         }
     }
     if (!is_array($modifyResult) || ($modifyResult['status'] ?? '') !== 'successful') {
+        if ($deferred) {
+            return false;
+        }
         reservationRefundBalance($from_id, $priceProduct);
         $msgPanel = is_array($modifyResult) ? ($modifyResult['msg'] ?? 'خطای نامشخص پنل') : 'پاسخ نامعتبر از پنل';
         $msgPanel = htmlspecialchars((string) $msgPanel, ENT_QUOTES, 'UTF-8');
@@ -585,4 +600,276 @@ $link_config
     }
     step('home', $from_id);
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// تمدید در پایان دوره (برای سرورهای «جایگزینی حجم»)
+// مبلغ همان لحظه کسر می‌شود و ردیف با وضعیت queued ذخیره می‌شود. کرون هر دقیقه
+// وضعیت سرویس را از پنل می‌گیرد و وقتی حجم یا زمان تمام شد تمدید را اعمال می‌کند.
+// ---------------------------------------------------------------------------
+const DEFERRED_LOW_BYTES = 209715200;        // ۲۰۰ مگ یا کمتر باقی‌مانده = پایان حجم
+const DEFERRED_EXPIRE_MARGIN = 1800;         // ۳۰ دقیقه یا کمتر تا انقضا = پایان زمان
+const DEFERRED_GIVE_UP_SECONDS = 21600;      // اگر ۶ ساعت اعمال نشد، پول برگشت داده می‌شود
+const DEFERRED_STALE_PROCESSING = 900;       // ردیف گیرکرده در processing بعد از ۱۵ دقیقه آزاد می‌شود
+
+function deferredRenewalProductSnapshot(array $product): array
+{
+    return [
+        'code_product' => $product['code_product'] ?? '',
+        'name_product' => $product['name_product'] ?? '',
+        'price_product' => $product['price_product'] ?? 0,
+        'Volume_constraint' => $product['Volume_constraint'] ?? 0,
+        'Service_time' => $product['Service_time'] ?? 0,
+    ];
+}
+
+function deferredRenewalForService(string $userId, string $serviceUsername, int $excludeId = 0): ?array
+{
+    global $pdo;
+    reservationEnsureTable();
+    $stmt = $pdo->prepare("SELECT * FROM reservation WHERE id_user = ? AND type = 'renew_deferred' AND status IN ('queued', 'processing') ORDER BY id DESC");
+    $stmt->execute([$userId]);
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $payload = json_decode((string)$row['payload'], true) ?: [];
+        if ((int)$row['id'] !== $excludeId && (string)($payload['username'] ?? '') === $serviceUsername) {
+            return $row;
+        }
+    }
+    return null;
+}
+
+function deferredRenewalIsDue(array $data): bool
+{
+    if (empty($data['username'])) {
+        return false;
+    }
+    if (in_array((string)($data['status'] ?? ''), ['limited', 'expired'], true)) {
+        return true;
+    }
+    $limit = (int)($data['data_limit'] ?? 0);
+    if ($limit > 0 && $limit - (int)($data['used_traffic'] ?? 0) <= DEFERRED_LOW_BYTES) {
+        return true;
+    }
+    $expire = (int)($data['expire'] ?? 0);
+    return $expire > 0 && $expire - time() <= DEFERRED_EXPIRE_MARGIN;
+}
+
+// کسر مبلغ و قرار دادن تمدید در صف. اگر $reservationId داده شود، همان ردیف رزرو (پرداخت بعد از شارژ) به صف می‌رود.
+function deferredRenewalQueue(array $userRow, array $invoice, array $product, int $price, int $reservationId = 0): array
+{
+    global $pdo, $report_admin_id;
+    reservationEnsureTable();
+    $userId = (string)$userRow['id'];
+    $serviceUsername = (string)$invoice['username'];
+    if (deferredRenewalForService($userId, $serviceUsername, $reservationId)) {
+        return ['ok' => false, 'reason' => 'already_queued'];
+    }
+    if (!reservationChargeBalance($userId, $price)) {
+        return ['ok' => false, 'retry' => true];
+    }
+    $payload = json_encode([
+        'username' => $serviceUsername,
+        'code_product' => $product['code_product'] ?? '',
+        'product' => deferredRenewalProductSnapshot($product),
+    ], JSON_UNESCAPED_UNICODE);
+    $now = time();
+    if ($reservationId > 0) {
+        $pdo->prepare("UPDATE reservation SET status = 'queued', payload = ?, price = ?, updated_at = ? WHERE id = ?")
+            ->execute([$payload, $price, $now, $reservationId]);
+        $id = $reservationId;
+    } else {
+        $pdo->prepare("INSERT INTO reservation (id_user, type, price, payload, status, created_at, updated_at) VALUES (?, 'renew_deferred', ?, ?, 'queued', ?, ?)")
+            ->execute([$userId, $price, $payload, $now, $now]);
+        $id = (int)$pdo->lastInsertId();
+    }
+    reservationClearPending($userId, ['renew', 'renew_deferred'], $serviceUsername);
+    update("user", "Processing_value_one", "none", "id", $userId);
+
+    $svc = htmlspecialchars($serviceUsername, ENT_QUOTES, 'UTF-8');
+    sendmessage($userId, "✅ تمدید سرویس <code>{$svc}</code> در صف قرار گرفت.\n\n💰 مبلغ " . number_format($price) . " تومان از کیف پول شما کسر شد.\n⏳ به محض اتمام حجم یا زمان فعلی سرویس، تمدید به‌صورت خودکار اعمال می‌شود و چیزی از حجم یا روزهای باقی‌مانده شما از بین نمی‌رود.\n\nدر صورت انصراف، با دکمه زیر تمدید لغو و مبلغ به کیف پول برگشت داده می‌شود.", json_encode([
+        'inline_keyboard' => [
+            [['text' => '❌ لغو تمدید در صف', 'callback_data' => 'cancel_deferred_' . $id]],
+            [['text' => '🏠 بازگشت به اطلاعات سرویس', 'callback_data' => 'product_' . $serviceUsername]],
+        ]
+    ]), 'HTML');
+    if (!empty($report_admin_id)) {
+        $tg = htmlspecialchars((string)($userRow['username'] ?? ''), ENT_QUOTES, 'UTF-8');
+        sendmessage($report_admin_id, "⏳ تمدید در پایان دوره ثبت شد\n\n🪪 آیدی: <code>{$userId}</code> @{$tg}\n👤 نام کاربری پنل: <code>{$svc}</code>\n🛍 محصول: " . htmlspecialchars((string)($product['name_product'] ?? ''), ENT_QUOTES, 'UTF-8') . "\n💰 مبلغ: " . number_format($price) . " تومان", null, 'HTML');
+    }
+    return ['ok' => true, 'id' => $id];
+}
+
+// رزرو «تمدید در پایان دوره» که منتظر شارژ کیف پول بود
+function reservationRunDeferred(array $userRow, int $price, array $payload, int $reservationId): array
+{
+    global $pdo;
+    $userId = (string)$userRow['id'];
+    $invoice = select("invoice", "*", "username", (string)($payload['username'] ?? ''), "select");
+    if (!$invoice || (string)($invoice['id_user'] ?? '') !== $userId) {
+        return ['ok' => false, 'reason' => 'سرویس مورد نظر یافت نشد'];
+    }
+    $stmt = $pdo->prepare("SELECT * FROM product WHERE (Location = :Location OR location = '/all') AND code_product = :code_product LIMIT 1");
+    $stmt->execute([':Location' => $invoice['Service_location'], ':code_product' => (string)($payload['code_product'] ?? '')]);
+    $product = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$product) {
+        return ['ok' => false, 'reason' => 'محصول تمدید دیگر موجود نیست'];
+    }
+    $result = deferredRenewalQueue($userRow, $invoice, $product, $price, $reservationId);
+    if (($result['reason'] ?? '') === 'already_queued') {
+        $result['reason'] = 'این سرویس از قبل تمدید در صف دارد';
+    }
+    return $result;
+}
+
+function deferredRenewalRefund(array $row, string $status, string $userText): void
+{
+    if (!reservationSetStatus((int)$row['id'], $status, null, 'processing') && !reservationSetStatus((int)$row['id'], $status, null, 'queued')) {
+        return;
+    }
+    reservationRefundBalance((string)$row['id_user'], (int)$row['price']);
+    sendmessage((string)$row['id_user'], $userText, mainMenuKeyboard((string)$row['id_user']), 'HTML');
+}
+
+// اگر زمان تمدید رسیده باشد اعمالش می‌کند. خروجی: applied | not_due | retry | refunded | busy
+function deferredRenewalApply(array $row, ?array $currentData = null): string
+{
+    global $pdo, $ManagePanel, $report_admin_id;
+    if (!isset($ManagePanel)) {
+        $ManagePanel = new ManagePanel();
+    }
+    $id = (int)$row['id'];
+    if (!reservationSetStatus($id, 'processing', null, 'queued')) {
+        return 'busy';
+    }
+    $userId = (string)$row['id_user'];
+    $price = (int)$row['price'];
+    $payload = json_decode((string)$row['payload'], true) ?: [];
+    $serviceUsername = (string)($payload['username'] ?? '');
+    $svc = htmlspecialchars($serviceUsername, ENT_QUOTES, 'UTF-8');
+
+    $invoice = select("invoice", "*", "username", $serviceUsername, "select");
+    if (!$invoice || (string)($invoice['id_user'] ?? '') !== $userId
+        || in_array((string)($invoice['Status'] ?? ''), ['deleted', 'removedbyuser', 'removedbyadmin'], true)) {
+        deferredRenewalRefund($row, 'refunded', "ℹ️ سرویس <code>{$svc}</code> دیگر وجود ندارد، بنابراین تمدید در صف آن لغو شد و مبلغ " . number_format($price) . " تومان به کیف پول شما برگشت.");
+        return 'refunded';
+    }
+    $panel = select("marzban_panel", "*", "name_panel", $invoice['Service_location'], "select");
+    $data = $currentData;
+    if ($panel && (int)($panel['status'] ?? 1) === 1 && ($data === null || empty($data['username']))) {
+        $data = $ManagePanel->DataUser($invoice['Service_location'], $serviceUsername);
+    }
+    if (!$panel || (int)($panel['status'] ?? 1) !== 1 || empty($data['username'])) {
+        // وضعیت سرویس معلوم نیست؛ دقیقه‌ی بعد دوباره بررسی می‌شود (پنل قطع بودن، شمارش خطا نیست)
+        reservationSetStatus($id, 'queued', 'panel_unreachable', 'processing');
+        return 'retry';
+    }
+    if (!deferredRenewalIsDue($data)) {
+        reservationSetStatus($id, 'queued', null, 'processing');
+        return 'not_due';
+    }
+    $userRow = select("user", "*", "id", $userId, "select");
+    if (!$userRow) {
+        reservationSetStatus($id, 'queued', null, 'processing');
+        return 'retry';
+    }
+    $product = (array)($payload['product'] ?? []);
+    if (!isset($payload['notified_at'])) {
+        sendmessage($userId, "⏳ حجم یا زمان سرویس <code>{$svc}</code> به پایان رسید؛ تمدید در صف شما در حال اعمال است...", null, 'HTML');
+        $payload['notified_at'] = time();
+    }
+    if (performServiceRenewal($userRow, $invoice, $product, $panel, $price, true)) {
+        $pdo->prepare("UPDATE reservation SET status = 'done', payload = ?, updated_at = ? WHERE id = ?")
+            ->execute([json_encode($payload, JSON_UNESCAPED_UNICODE), time(), $id]);
+        return 'applied';
+    }
+    return deferredRenewalRetry($row, $payload, 'panel_modify_failed');
+}
+
+function deferredRenewalRetry(array $row, array $payload, string $reason): string
+{
+    global $pdo, $report_admin_id;
+    $id = (int)$row['id'];
+    $payload['first_failed_at'] = $payload['first_failed_at'] ?? time();
+    if (time() - (int)$payload['first_failed_at'] >= DEFERRED_GIVE_UP_SECONDS) {
+        $svc = htmlspecialchars((string)($payload['username'] ?? ''), ENT_QUOTES, 'UTF-8');
+        deferredRenewalRefund($row, 'failed', "❌ اعمال تمدید در صف سرویس <code>{$svc}</code> به دلیل خطای سرور ممکن نشد و مبلغ " . number_format((int)$row['price']) . " تومان به کیف پول شما برگشت. لطفاً دوباره تمدید کنید.");
+        if (!empty($report_admin_id)) {
+            sendmessage($report_admin_id, "⚠️ تمدید در صف بعد از ۶ ساعت اعمال نشد و مبلغ برگشت داده شد\n\n🪪 آیدی: <code>{$row['id_user']}</code>\n👤 نام کاربری پنل: <code>{$svc}</code>\n❌ دلیل: {$reason}", null, 'HTML');
+        }
+        return 'refunded';
+    }
+    $pdo->prepare("UPDATE reservation SET status = 'queued', payload = ?, note = ?, updated_at = ? WHERE id = ? AND status = 'processing'")
+        ->execute([json_encode($payload, JSON_UNESCAPED_UNICODE), $reason, time(), $id]);
+    return 'retry';
+}
+
+// از کرون (هر دقیقه) صدا زده می‌شود
+function processDueDeferredRenewals(int $limit = 100): array
+{
+    global $pdo;
+    $counts = [];
+    try {
+        reservationEnsureTable();
+        $pdo->prepare("UPDATE reservation SET status = 'queued', updated_at = ? WHERE type = 'renew_deferred' AND status = 'processing' AND updated_at < ?")
+            ->execute([time(), time() - DEFERRED_STALE_PROCESSING]);
+        $stmt = $pdo->prepare("SELECT * FROM reservation WHERE type = 'renew_deferred' AND status = 'queued' ORDER BY updated_at ASC LIMIT " . (int)$limit);
+        $stmt->execute();
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            try {
+                $r = deferredRenewalApply($row);
+            } catch (Throwable $e) {
+                error_log('deferred renewal ' . $row['id'] . ' failed: ' . $e->getMessage());
+                reservationSetStatus((int)$row['id'], 'queued', null, 'processing');
+                $r = 'error';
+            }
+            $counts[$r] = ($counts[$r] ?? 0) + 1;
+        }
+    } catch (Throwable $e) {
+        error_log('processDueDeferredRenewals failed: ' . $e->getMessage());
+    }
+    return $counts;
+}
+
+function deferredRenewalCancelByUser(string $userId, int $id): bool
+{
+    global $pdo;
+    reservationEnsureTable();
+    $stmt = $pdo->prepare("UPDATE reservation SET status = 'cancelled', updated_at = ? WHERE id = ? AND id_user = ? AND type = 'renew_deferred' AND status = 'queued'");
+    $stmt->execute([time(), $id, $userId]);
+    if ($stmt->rowCount() === 0) {
+        return false;
+    }
+    $row = reservationById($id);
+    reservationRefundBalance($userId, (int)$row['price']);
+    return true;
+}
+
+function reservationById(int $id): ?array
+{
+    global $pdo;
+    $stmt = $pdo->prepare("SELECT * FROM reservation WHERE id = ?");
+    $stmt->execute([$id]);
+    return $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+}
+
+// وقتی کاربر سرویس را حذف می‌کند: تمدید در صف لغو و مبلغ برگشت داده می‌شود. خروجی: مبلغ برگشتی
+function deferredRenewalCancelForService(string $userId, string $serviceUsername): int
+{
+    global $pdo;
+    $refunded = 0;
+    try {
+        reservationClearPending($userId, ['renew', 'renew_deferred'], $serviceUsername);
+        $row = deferredRenewalForService($userId, $serviceUsername);
+        if ($row && $row['status'] === 'queued') {
+            $stmt = $pdo->prepare("UPDATE reservation SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'queued'");
+            $stmt->execute([time(), (int)$row['id']]);
+            if ($stmt->rowCount() > 0) {
+                reservationRefundBalance($userId, (int)$row['price']);
+                $refunded = (int)$row['price'];
+            }
+        }
+    } catch (Throwable $e) {
+        error_log('deferredRenewalCancelForService failed: ' . $e->getMessage());
+    }
+    return $refunded;
 }

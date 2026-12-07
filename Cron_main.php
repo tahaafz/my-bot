@@ -36,6 +36,17 @@ require_once __DIR__ . '/apipanel.php';
 require_once __DIR__ . '/panels.php';
 require_once __DIR__ . '/botapi.php';
 require_once __DIR__ . '/functions.php';
+require_once __DIR__ . '/reservation.php';
+
+// تمدیدهای «پایان دوره»: قبل از بررسی‌های معمول، هر دقیقه برای همه‌ی سرویس‌های در صف
+try {
+    $deferredCounts = processDueDeferredRenewals();
+    if (!empty($deferredCounts['applied']) || !empty($deferredCounts['refunded'])) {
+        @error_log('[' . date('Y-m-d H:i:s') . '] deferred renewals ' . json_encode($deferredCounts) . PHP_EOL, 3, ini_get('error_log'));
+    }
+} catch (Throwable $e) {
+    @error_log('[' . date('Y-m-d H:i:s') . '] deferred renewals failed: ' . $e->getMessage() . PHP_EOL, 3, ini_get('error_log'));
+}
 
 // ═══════════════════════════════════════════════════════════════
 //  تنظیمات

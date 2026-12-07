@@ -80,6 +80,48 @@ function seedService(string $userId, string $username, int $dataLimitGb = 10): v
     file_put_contents($PANEL_STATE, json_encode($state));
 }
 
+function setPanelUser(string $username, array $fields): void
+{
+    global $PANEL_STATE;
+    $state = json_decode(file_get_contents($PANEL_STATE), true) ?: [];
+    $state[$username] = array_merge($state[$username], $fields);
+    file_put_contents($PANEL_STATE, json_encode($state));
+}
+
+function runCron(): string
+{
+    global $W;
+    return (string)shell_exec('cd ' . escapeshellarg("$W/x/bot") . ' && php Cron_main.php 2>&1');
+}
+
+function deferredRow(string $userId): ?array
+{
+    return one("SELECT * FROM reservation WHERE id_user = ? AND type = 'renew_deferred' ORDER BY id DESC LIMIT 1", [$userId]);
+}
+
+// replaceVolume panel, service with 10 GB (1 GB used) and ~3 days left, user opens the renewal invoice
+function openReplaceInvoice(string $userId, string $svc, int $balance): array
+{
+    q("UPDATE marzban_panel SET renew_mode = 'replaceVolume'");
+    seedUser($userId, $balance);
+    seedService($userId, $svc, 10);
+    callback($userId, 'product_' . $svc);
+    callback($userId, 'extend_' . $svc);
+    mark();
+    callback($userId, 'serviceextendselect_p1');
+    return calls($userId);
+}
+
+function buttons(array $calls): array
+{
+    $out = [];
+    foreach ($calls as $c) {
+        $kb = json_decode((string)($c['params']['reply_markup'] ?? ''), true);
+        foreach ($kb['inline_keyboard'] ?? [] as $row) foreach ($row as $b) $out[] = $b['callback_data'] ?? '';
+    }
+    return $out;
+}
+
 function panelState(): array
 {
     global $PANEL_STATE;
@@ -400,6 +442,159 @@ scenario('14. Same receipt approved twice at once is credited once', function ()
     }
     do { curl_multi_exec($mh, $running); curl_multi_select($mh); } while ($running);
     check((int)user('1012')['Balance'] === 200000, 'balance credited exactly once', user('1012')['Balance']);
+});
+
+scenario('15. Replace-volume invoice offers deferred renewal; it waits until volume runs out', function () {
+    $c = openReplaceInvoice('1013', 'svc1013', 500000);
+    check(in_array('confirmdeferred-p1', buttons($c), true), 'invoice offers "renew at end of period"', texts($c));
+    check(!in_array('confirmserivce-p1', buttons($c), true), 'no "renew now" button while volume/time remain', buttons($c));
+    check(anyText($c, '9 گیگ') && anyText($c, 'روز') && anyText($c, 'حفظ می‌شود'), 'invoice says the remaining GB and days are kept', texts($c));
+    mark();
+    callback('1013', 'confirmdeferred-p1');
+    $c = calls('1013');
+    check(anyText($c, 'در صف قرار گرفت'), 'user told the renewal is queued', texts($c));
+    $r = deferredRow('1013');
+    check(($r['status'] ?? '') === 'queued' && (int)user('1013')['Balance'] === 300000, 'charged now and queued', [$r['status'] ?? null, user('1013')['Balance']]);
+    check((int)panelState()['svc1013']['data_limit'] === 10 * 1024 ** 3, 'panel untouched while volume remains');
+    runCron();
+    check(deferredRow('1013')['status'] === 'queued', 'cron leaves it queued while service is active');
+    setPanelUser('svc1013', ['used_traffic' => 10 * 1024 ** 3 - 250 * 1024 ** 2]);
+    runCron();
+    check(deferredRow('1013')['status'] === 'queued', 'still queued with 250 MB left');
+    setPanelUser('svc1013', ['used_traffic' => 10 * 1024 ** 3 - 150 * 1024 ** 2]);
+    mark();
+    runCron();
+    $p = panelState()['svc1013'];
+    check(deferredRow('1013')['status'] === 'done', 'cron applies it with 150 MB left', deferredRow('1013'));
+    check((int)$p['data_limit'] === 30 * 1024 ** 3 && (int)$p['used_traffic'] === 0 && $p['expire'] > time() + 29 * 86400, 'service now 30 GB fresh, 30 days', $p);
+    check(anyText(calls('1013'), 'تمدید شما با موفقیت انجام شد'), 'user thanked', texts(calls('1013')));
+    check((int)user('1013')['Balance'] === 300000, 'not charged twice', user('1013')['Balance']);
+    runCron();
+    check((int)panelState()['svc1013']['data_limit'] === 30 * 1024 ** 3, 'not applied twice');
+});
+
+scenario('16. Deferred renewal applies when the time runs out', function () {
+    openReplaceInvoice('1014', 'svc1014', 500000);
+    callback('1014', 'confirmdeferred-p1');
+    setPanelUser('svc1014', ['expire' => time() + 45 * 60]);
+    runCron();
+    check(deferredRow('1014')['status'] === 'queued', 'not applied with 45 minutes left');
+    setPanelUser('svc1014', ['expire' => time() + 20 * 60]);
+    runCron();
+    check(deferredRow('1014')['status'] === 'done' && panelState()['svc1014']['expire'] > time() + 29 * 86400, 'applied with 20 minutes left', deferredRow('1014'));
+});
+
+scenario('17. Cancelling a queued renewal refunds it', function () {
+    openReplaceInvoice('1015', 'svc1015', 500000);
+    callback('1015', 'confirmdeferred-p1');
+    $id = deferredRow('1015')['id'];
+    mark();
+    callback('1015', 'cancel_deferred_' . $id);
+    check(anyText(calls('1015'), 'تمدید در صف لغو شد') && (int)user('1015')['Balance'] === 500000, 'cancelled and refunded', [texts(calls('1015')), user('1015')['Balance']]);
+    setPanelUser('svc1015', ['used_traffic' => 10 * 1024 ** 3]);
+    runCron();
+    check(deferredRow('1015')['status'] === 'cancelled' && (int)panelState()['svc1015']['data_limit'] === 10 * 1024 ** 3, 'nothing applied after cancel');
+    callback('1015', 'cancel_deferred_' . $id);
+    check((int)user('1015')['Balance'] === 500000, 'second cancel does not refund twice');
+});
+
+scenario('18. Deferred renewal with low balance runs after top-up', function () {
+    $c = openReplaceInvoice('1016', 'svc1016', 0);
+    mark();
+    callback('1016', 'confirmdeferred-p1');
+    check(anyText(calls('1016'), LOW_BALANCE_TEXT), 'usual low-balance message', texts(calls('1016')));
+    check((deferredRow('1016')['status'] ?? '') === 'pending', 'waiting for top-up', deferredRow('1016'));
+    mark();
+    adminApproves('1016', 200000);
+    check(deferredRow('1016')['status'] === 'queued' && (int)user('1016')['Balance'] === 0, 'queued and charged after top-up', [deferredRow('1016'), user('1016')['Balance']]);
+    check(anyText(calls('1016'), 'در صف قرار گرفت'), 'user told it is queued', texts(calls('1016')));
+});
+
+scenario('19. Panel failure while applying retries, then refunds after 6 hours', function () {
+    global $PANEL_STATE;
+    openReplaceInvoice('1017', 'svc1017', 200000);
+    callback('1017', 'confirmdeferred-p1');
+    setPanelUser('svc1017', ['used_traffic' => 10 * 1024 ** 3]);
+    touch($PANEL_STATE . '.fail');
+    mark();
+    runCron();
+    check(deferredRow('1017')['status'] === 'queued' && (int)user('1017')['Balance'] === 0, 'kept in queue, no refund yet', deferredRow('1017'));
+    check(!anyText(calls('1017'), 'برگشت'), 'user not told about a refund');
+    unlink($PANEL_STATE . '.fail');
+    runCron();
+    check(deferredRow('1017')['status'] === 'done', 'applied once the panel recovers', deferredRow('1017'));
+
+    openReplaceInvoice('1018', 'svc1018', 200000);
+    callback('1018', 'confirmdeferred-p1');
+    setPanelUser('svc1018', ['used_traffic' => 10 * 1024 ** 3]);
+    $row = deferredRow('1018');
+    $payload = json_decode($row['payload'], true);
+    $payload['first_failed_at'] = time() - 7 * 3600;
+    q("UPDATE reservation SET payload = ? WHERE id = ?", [json_encode($payload, JSON_UNESCAPED_UNICODE), $row['id']]);
+    touch($PANEL_STATE . '.fail');
+    mark();
+    runCron();
+    check(deferredRow('1018')['status'] === 'failed' && (int)user('1018')['Balance'] === 200000, 'refunded after giving up', [deferredRow('1018')['status'], user('1018')['Balance']]);
+    check(anyText(calls('1018'), 'به کیف پول شما برگشت'), 'user told about the refund', texts(calls('1018')));
+});
+
+scenario('20. Service info shows the queued renewal and applies it on open when due', function () {
+    openReplaceInvoice('1019', 'svc1019', 500000);
+    callback('1019', 'confirmdeferred-p1');
+    mark();
+    callback('1019', 'product_svc1019');
+    $c = calls('1019');
+    check(anyText($c, 'تمدید در صف دارد') && in_array('cancel_deferred_' . deferredRow('1019')['id'], buttons($c), true), 'queued note and cancel button shown', texts($c));
+    setPanelUser('svc1019', ['used_traffic' => 10 * 1024 ** 3]);
+    callback('1019', 'product_svc1019');
+    check(deferredRow('1019')['status'] === 'done' && (int)panelState()['svc1019']['data_limit'] === 30 * 1024 ** 3, 'applied when the user opens the service', deferredRow('1019'));
+});
+
+scenario('21. Deleting the service refunds the queued renewal', function () {
+    q("UPDATE marzban_panel SET allow_delete = 'ondelete'");
+    openReplaceInvoice('1020', 'svc1020', 500000);
+    setPanelUser('svc1020', ['expire' => time() + 10 * 86400]);
+    callback('1020', 'confirmdeferred-p1');
+    mark();
+    callback('1020', 'confirmdeleteservice_svc1020');
+    check(anyText(calls('1020'), 'تمدید در صف این سرویس') && deferredRow('1020')['status'] === 'cancelled', 'queued renewal cancelled with the service', texts(calls('1020')));
+    check((int)user('1020')['Balance'] >= 500000, 'renewal price returned (plus volume refund)', user('1020')['Balance']);
+});
+
+scenario('22. Warning now shows with little volume but days left; not offered on add-volume panels', function () {
+    q("UPDATE marzban_panel SET renew_mode = 'replaceVolume'");
+    seedUser('1021', 500000);
+    seedService('1021', 'svc1021', 10);
+    setPanelUser('svc1021', ['used_traffic' => (int)(9.5 * 1024 ** 3)]);
+    callback('1021', 'extend_svc1021');
+    mark();
+    callback('1021', 'serviceextendselect_p1');
+    check(anyText(calls('1021'), '0.5 گیگ') && in_array('confirmdeferred-p1', buttons(calls('1021')), true), 'deferred offered for 0.5 GB + days', texts(calls('1021')));
+
+    q("UPDATE marzban_panel SET renew_mode = 'addvolume'");
+    mark();
+    callback('1021', 'serviceextendselect_p1');
+    $c = calls('1021');
+    check(!anyText($c, 'حفظ می‌شود') && !in_array('confirmdeferred-p1', buttons($c), true) && in_array('confirmserivce-p1', buttons($c), true), 'add-volume panel keeps the normal renew button', texts($c));
+});
+
+scenario('23. Finished service on replace-volume panel renews normally; queued service offers no second renewal', function () {
+    q("UPDATE marzban_panel SET renew_mode = 'replaceVolume'");
+    seedUser('1022', 500000);
+    seedService('1022', 'svc1022', 10);
+    setPanelUser('svc1022', ['used_traffic' => 10 * 1024 ** 3]);
+    callback('1022', 'extend_svc1022');
+    mark();
+    callback('1022', 'serviceextendselect_p1');
+    $c = calls('1022');
+    check(in_array('confirmserivce-p1', buttons($c), true) && !in_array('confirmdeferred-p1', buttons($c), true), 'used-up service gets the normal renew button', buttons($c));
+
+    openReplaceInvoice('1023', 'svc1023', 500000);
+    callback('1023', 'confirmdeferred-p1');
+    mark();
+    callback('1023', 'serviceextendselect_p1');
+    $c = calls('1023');
+    check(anyText($c, 'از قبل یک تمدید در صف دارد') && !in_array('confirmserivce-p1', buttons($c), true) && !in_array('confirmdeferred-p1', buttons($c), true), 'already queued: info only, no renew buttons', [texts($c), buttons($c)]);
 });
 
 // ---------------------------------------------------------------------------

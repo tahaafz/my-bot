@@ -1320,6 +1320,17 @@ if (preg_match('/product_(\w+)/', $datain, $dataget)) {
         Editmessagetext($from_id, $message_id, "❌ دریافت اطلاعات با خطا مواجه شد، لطفاً مجدداً امتحان کنید.", null);
         return;
     }
+    // تمدید در صف: اگر حجم یا زمان تمام شده، همین حالا اعمال شود
+    $deferredRow = deferredRenewalForService((string)$from_id, $username);
+    if ($deferredRow && $deferredRow['status'] === 'queued' && deferredRenewalIsDue($DataUserOut)) {
+        if (deferredRenewalApply($deferredRow, $DataUserOut) === 'applied') {
+            $freshData = $ManagePanel->DataUser($nameloc['Service_location'], $username);
+            if (!empty($freshData['username'])) {
+                $DataUserOut = $freshData;
+            }
+        }
+        $deferredRow = deferredRenewalForService((string)$from_id, $username);
+    }
     if (isset ($DataUserOut['online_at']) && $DataUserOut['online_at'] !== null) {
         $dateString = $DataUserOut['online_at'];
          $ts = strtotime($dateString);
@@ -1379,6 +1390,12 @@ if (preg_match('/product_(\w+)/', $datain, $dataget)) {
 📅 فعال تا تاریخ : $expirationDate ($day)
     
 🚫 برای قطع دسترسی دیگران و تغییر لینک اشتراک روی دکمه ' ⛔️ قطع دسترسی ' کلیک کنید.";
+    if (!empty($deferredRow) && $deferredRow['status'] === 'queued') {
+        $textinfo .= "\n\n⏳ این سرویس یک تمدید در صف دارد که پس از اتمام حجم یا زمان فعلی به‌صورت خودکار اعمال می‌شود.";
+        $kbDeferred = json_decode($keyboardsetting, true);
+        array_splice($kbDeferred['inline_keyboard'], count($kbDeferred['inline_keyboard']) - 1, 0, [[['text' => '❌ لغو تمدید در صف', 'callback_data' => 'cancel_deferred_' . $deferredRow['id']]]]);
+        $keyboardsetting = json_encode($kbDeferred);
+    }
     update("user", "Processing_value", json_encode([
         'username'     => $username,
         'expire'       => $DataUserOut['expire']       ?? 0,
@@ -1603,30 +1620,47 @@ telegram('sendMessage', [
     update("invoice", "name_product", $product['name_product'], "username", $svcUsername);
     update("user", "Processing_value_one", $codeproduct, "id", $from_id);
 
-    // هشدار جایگزینی: از داده‌ی ذخیره‌شده در product_ خوانده می‌شود (بدون ریکوست مجدد به پنل)
+    // هشدار جایگزینی حجم: وضعیت تازه از پنل خوانده می‌شود (در صورت خطا از داده‌ی ذخیره‌شده‌ی product_)
     $replaceWarning = '';
+    $offerDeferred = false;
+    $deferredAlreadyQueued = false;
     $marzban_list_ext = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
-    if (($marzban_list_ext['renew_mode'] ?? '') === 'replaceVolume' && is_array($procVal)) {
-        $extRemainSec = max(0, (int)($procVal['expire'] ?? 0) - time());
-        $extRemainGB  = max(0, ((float)($procVal['data_limit'] ?? 0) - (float)($procVal['used_traffic'] ?? 0)) / (1024 ** 3));
-        if ($extRemainSec > 86400 && $extRemainGB > 1) {
-            $extDays  = (int) floor($extRemainSec / 86400) + 1;
-            $extGBFmt = round($extRemainGB, 1);
-            $replaceWarning = "\n\n⚠️ هشدار: حجم باقی‌مانده ({$extGBFmt} گیگ و {$extDays} روز) پس از تمدید حذف می‌شود و قابل انتقال به ماه آینده نیست.\n💡 پیشنهاد می‌شود در آخرین روز سرویس اقدام به تمدید کنید.";
+    if (($marzban_list_ext['renew_mode'] ?? '') === 'replaceVolume') {
+        $liveExt = $ManagePanel->DataUser($nameloc['Service_location'], $svcUsername);
+        $extSrc = !empty($liveExt['username']) ? $liveExt : (is_array($procVal) ? $procVal : []);
+        $extRemainSec = max(0, (int)($extSrc['expire'] ?? 0) - time());
+        $extLimit = (float)($extSrc['data_limit'] ?? 0);
+        $extRemainGB = $extLimit > 0 ? max(0, ($extLimit - (float)($extSrc['used_traffic'] ?? 0)) / (1024 ** 3)) : 0;
+        $lostParts = [];
+        if ($extLimit > 0 && $extRemainGB >= 0.1) {
+            $lostParts[] = round($extRemainGB, 1) . " گیگ";
+        }
+        if ($extRemainSec >= 86400) {
+            $lostParts[] = (int)floor($extRemainSec / 86400) . " روز";
+        } elseif ($extRemainSec >= 3600) {
+            $lostParts[] = (int)floor($extRemainSec / 3600) . " ساعت";
+        }
+        // تا وقتی سرویس حجم یا زمان دارد، فقط «تمدید در پایان دوره» ارائه می‌شود تا چیزی از دست نرود
+        if ($lostParts && !empty($extSrc['username']) && !deferredRenewalIsDue($extSrc)) {
+            if (deferredRenewalForService((string)$from_id, $svcUsername)) {
+                $deferredAlreadyQueued = true;
+                $replaceWarning = "\n\nℹ️ این سرویس از قبل یک تمدید در صف دارد که پس از اتمام حجم یا زمان فعلی به‌صورت خودکار اعمال می‌شود.";
+            } else {
+                $replaceWarning = "\n\n⏳ باقی‌مانده‌ی سرویس شما (" . implode(' و ', $lostParts) . ") حفظ می‌شود؛ مبلغ الان پرداخت می‌شود و تمدید پس از اتمام حجم یا زمان فعلی به‌صورت خودکار انجام می‌شود.";
+                $offerDeferred = true;
+            }
         }
     }
 
-    $keyboardextend = json_encode([
-        'inline_keyboard' => [
-            [
-                ['text' => $textbotlang['users']['extend']['confirm'], 'callback_data' => "confirmserivce-" . $codeproduct],
-            ],
-            [
-                ['text' => "🏠 بازگشت به منوی اصلی", 'callback_data' => "backuser"]
-
-            ]
-        ]
-    ]);
+    if ($deferredAlreadyQueued) {
+        $extendRows = [];
+    } elseif ($offerDeferred) {
+        $extendRows = [[['text' => '⏳ تمدید در پایان دوره', 'callback_data' => "confirmdeferred-" . $codeproduct]]];
+    } else {
+        $extendRows = [[['text' => $textbotlang['users']['extend']['confirm'], 'callback_data' => "confirmserivce-" . $codeproduct]]];
+    }
+    $extendRows[] = [['text' => "🏠 بازگشت به منوی اصلی", 'callback_data' => "backuser"]];
+    $keyboardextend = json_encode(['inline_keyboard' => $extendRows]);
     $textextend = "🧾 فاکتور تمدید شما برای نام کاربری {$nameloc['username']} ایجاد شد.
 
 🛍 نام محصول :  {$product['name_product']}
@@ -1636,7 +1670,9 @@ telegram('sendMessage', [
 
 
 ✅ برای تایید و تمدید سرویس روی دکمه زیر کلیک کنید";
-    if ((int)$user['Balance'] < (int)$product['price_product']) {
+    if ($deferredAlreadyQueued) {
+        $textextend = str_replace("\n\n\n✅ برای تایید و تمدید سرویس روی دکمه زیر کلیک کنید", "", $textextend);
+    } elseif ((int)$user['Balance'] < (int)$product['price_product']) {
         $textextend .= "\n❌ برای تمدید باید کیف پول خود را شارژ کنید.";
     }
     Editmessagetext($from_id, $message_id, $textextend, $keyboardextend);
@@ -1689,8 +1725,56 @@ telegram('sendMessage', [
 	        return;
 	    }
 	    Editmessagetext($from_id, $message_id, "⏳ در حال انجام فرایند تمدید هستیم، لطفاً چند لحظه صبر کنید...", null);
-	    reservationClearPending((string)$from_id, 'renew', $serviceUsername);
+	    reservationClearPending((string)$from_id, ['renew', 'renew_deferred'], $serviceUsername);
 	    performServiceRenewal($user, $nameloc, $product, $marzban_list_get, $priceProduct);
+} elseif (preg_match('/^confirmdeferred-(.*)/', $datain, $dataget)) {
+    $codeproduct = $dataget[1];
+    if (($user['Processing_value_one'] ?? '') !== $codeproduct || empty($user['Processing_value'])) {
+        return;
+    }
+    $procValDeferred = json_decode($user['Processing_value'] ?? '', true);
+    $serviceUsername = is_array($procValDeferred) ? ($procValDeferred['username'] ?? $user['Processing_value']) : $user['Processing_value'];
+    $nameloc = select("invoice", "*", "username", $serviceUsername, "select");
+    if (!$nameloc || (string)($nameloc['id_user'] ?? '') !== (string)$from_id) {
+        update("user", "Processing_value_one", "none", "id", $from_id);
+        sendmessage($from_id, $textbotlang['users']['extend']['error'], null, 'HTML');
+        return;
+    }
+    $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
+    if (!$marzban_list_get || (int)($marzban_list_get['status'] ?? 1) !== 1) {
+        update("user", "Processing_value_one", "none", "id", $from_id);
+        sendmessage($from_id, $textbotlang['users']['sell']['panel_unavailable'], null, 'HTML');
+        return;
+    }
+    $stmt = $pdo->prepare("SELECT * FROM product WHERE (Location = :Location OR location = '/all') AND code_product = :code_product LIMIT 1");
+    $stmt->execute([':Location' => $nameloc['Service_location'], ':code_product' => $codeproduct]);
+    $product = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$product) {
+        update("user", "Processing_value_one", "none", "id", $from_id);
+        sendmessage($from_id, $textbotlang['users']['extend']['error'], null, 'HTML');
+        return;
+    }
+    if (deferredRenewalForService((string)$from_id, $serviceUsername)) {
+        update("user", "Processing_value_one", "none", "id", $from_id);
+        sendmessage($from_id, "ℹ️ این سرویس از قبل یک تمدید در صف دارد.", null, 'HTML');
+        return;
+    }
+    $priceProduct = (int)$product['price_product'];
+    if ((int)$user['Balance'] < $priceProduct) {
+        reservationCreateAndNotify($user, 'renew_deferred', $priceProduct, [
+            'username' => $serviceUsername,
+            'code_product' => $codeproduct,
+        ]);
+        return;
+    }
+    Editmessagetext($from_id, $message_id, "⏳ در حال ثبت تمدید در صف، لطفاً چند لحظه صبر کنید...", null);
+    $deferredResult = deferredRenewalQueue($user, $nameloc, $product, $priceProduct);
+    if (!$deferredResult['ok'] && !empty($deferredResult['retry'])) {
+        reservationCreateAndNotify(select("user", "*", "id", $from_id, "select"), 'renew_deferred', $priceProduct, [
+            'username' => $serviceUsername,
+            'code_product' => $codeproduct,
+        ]);
+    }
 } elseif (preg_match('/^confirmdeleteservice_(\w+)$/', $datain, $dataget)) {
     $username = $dataget[1];
     $nameloc = select("invoice", "*", "username", $username, "select");
@@ -1722,6 +1806,7 @@ telegram('sendMessage', [
     }
     $ManagePanel->RemoveUser($nameloc['Service_location'], $username);
     update("invoice", "Status", "removedbyuser", "username", $username);
+    $deferredRefund = deferredRenewalCancelForService((string)$from_id, $username);
     if ($refund > 0) {
         $stmt = $pdo->prepare("UPDATE user SET Balance = Balance + :refund WHERE id = :id");
         $stmt->execute([':refund' => $refund, ':id' => $from_id]);
@@ -1734,6 +1819,9 @@ telegram('sendMessage', [
         $msg .= "💵 مبلغ بازگشتی: <b>{$refundFormatted} تومان</b> به موجودی شما اضافه شد.";
     } else {
         $msg .= "ℹ️ حجم باقی‌مانده‌ای برای محاسبه وجود نداشت.";
+    }
+    if ($deferredRefund > 0) {
+        $msg .= "\n💵 مبلغ تمدید در صف این سرویس (" . number_format($deferredRefund) . " تومان) نیز به کیف پول شما برگشت.";
     }
     $backKeyboard = json_encode([
         'inline_keyboard' => [[['text' => '🏠 بازگشت به لیست سرویس‌ها', 'callback_data' => 'backorder']]]
@@ -2526,6 +2614,19 @@ if($user['trusteduser'] > 0) {
 
 
 
+if (preg_match('/^cancel_deferred_(\d+)$/', $datain, $deferredMatch)) {
+    $deferredRow = reservationById((int)$deferredMatch[1]);
+    if ($deferredRow && deferredRenewalCancelByUser((string)$from_id, (int)$deferredMatch[1])) {
+        Editmessagetext($from_id, $message_id, "✅ تمدید در صف لغو شد و مبلغ " . number_format((int)$deferredRow['price']) . " تومان به کیف پول شما برگشت.", null);
+    } else {
+        telegram('answerCallbackQuery', [
+            'callback_query_id' => $callback_query_id,
+            'text' => 'این تمدید دیگر قابل لغو نیست.',
+            'show_alert' => true,
+        ]);
+    }
+    return;
+}
 #-------------------[ text_Add_Balance ]---------------------#
 if ($datain == "confirm_wallet_charge") {
     $mehrab = number_format($user['Balance']);

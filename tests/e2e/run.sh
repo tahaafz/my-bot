@@ -12,10 +12,19 @@ BOT_PORT="${E2E_BOT_PORT:-18080}"; TG_PORT="${E2E_TG_PORT:-18081}"; PANEL_PORT="
 export E2E_BOT_URL="http://127.0.0.1:$BOT_PORT/index.php"
 export E2E_PANEL_URL="http://127.0.0.1:$PANEL_PORT"
 export TELEGRAM_API_BASE="http://127.0.0.1:$TG_PORT"
+for port in "$BOT_PORT" "$TG_PORT" "$PANEL_PORT"; do
+  if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "Port $port is already in use (a stale test server?). Stop it or set E2E_*_PORT." >&2; exit 2
+  fi
+done
 touch "$E2E_TELEGRAM_LOG"; echo '{}' > "$E2E_PANEL_STATE"
 
 pids=()
-cleanup() { kill "${pids[@]}" 2>/dev/null || true; }
+cleanup() {
+  kill "${pids[@]}" 2>/dev/null || true
+  # PHP_CLI_SERVER_WORKERS forks workers that outlive the parent; stop them by address
+  for port in "$BOT_PORT" "$TG_PORT" "$PANEL_PORT"; do pkill -f -- "-S 127.0.0.1:$port" 2>/dev/null || true; done
+}
 trap cleanup EXIT
 php -S "127.0.0.1:$TG_PORT" "$HERE/fake_telegram.php" >"$W/tg_server.log" 2>&1 & pids+=($!)
 php -S "127.0.0.1:$PANEL_PORT" "$HERE/fake_panel.php" >"$W/panel_server.log" 2>&1 & pids+=($!)

@@ -11,11 +11,14 @@ ALTER TABLE marzban_panel
   ADD COLUMN test_volume VARCHAR(32) NULL,
   ADD COLUMN keyboard VARCHAR(255) NULL;
 ALTER TABLE invoice
-  ADD COLUMN `1_gig_notified_at` INT NULL,
-  ADD COLUMN `3_gig_notified_at` INT NULL,
-  ADD COLUMN `5_gig_notified_at` INT NULL,
-  ADD COLUMN notif_1day_at INT NULL,
-  ADD COLUMN notif_3day_at INT NULL,
-  ADD COLUMN notif_limited_at INT NULL,
-  ADD COLUMN notif_expired_at INT NULL;
+  ADD COLUMN `1_gig_notified_at` DATETIME NULL,
+  ADD COLUMN `3_gig_notified_at` DATETIME NULL,
+  ADD COLUMN `5_gig_notified_at` DATETIME NULL,
+  ADD COLUMN notif_1day_at DATETIME NULL,
+  ADD COLUMN notif_3day_at DATETIME NULL,
+  ADD COLUMN notif_limited_at DATETIME NULL,
+  ADD COLUMN notif_expired_at DATETIME NULL,
+  ADD COLUMN deleted_at DATETIME NULL,
+  ADD COLUMN live_check_locked_at DATETIME NULL,
+  ADD COLUMN live_check_last_at DATETIME NULL;
 ALTER TABLE Payment_report ADD COLUMN credited_toman BIGINT NULL;

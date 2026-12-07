@@ -13,8 +13,11 @@ header('Content-Type: application/json');
 
 function out($code, $data) { http_response_code($code); echo json_encode($data); }
 function userView($u) {
+    $status = 'active';
+    if (!empty($u['expire']) && $u['expire'] < time()) { $status = 'expired'; }
+    elseif (!empty($u['data_limit']) && ($u['used_traffic'] ?? 0) >= $u['data_limit']) { $status = 'limited'; }
     return $u + [
-        'status' => 'active', 'used_traffic' => 0, 'online_at' => null,
+        'status' => $status, 'used_traffic' => 0, 'online_at' => null,
         'links' => ['vless://' . $u['username'] . '@example.com:443'],
         'subscription_url' => 'https://sub.example.com/sub/' . $u['username'],
     ];
