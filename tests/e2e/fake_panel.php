@@ -56,7 +56,10 @@ if ($path === '/api/admin/token') {
     elseif ($method === 'PUT') {
         if ($fail) { out(400, ['detail' => 'fake panel failure']); }
         else { $state[$name] = array_merge($state[$name], array_intersect_key($body, ['expire' => 1, 'data_limit' => 1])); out(200, userView($state[$name])); }
-    } elseif ($method === 'DELETE') { unset($state[$name]); out(200, ['detail' => 'deleted']); }
+    } elseif ($method === 'DELETE') {
+        if ($fail) { out(400, ['detail' => 'fake panel failure']); }
+        else { unset($state[$name]); out(200, ['detail' => 'User successfully deleted']); }
+    }
     else { out(405, ['detail' => 'method']); }
 } else {
     out(404, ['detail' => 'not found']);

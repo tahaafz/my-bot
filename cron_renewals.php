@@ -3,6 +3,8 @@
  * cron_renewals.php — کرون تمدیدهای در صف و ساخت خریدهایی که به خاطر خطای پنل ساخته نشدند
  * ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
  * زمان‌بندی: هر ۱ دقیقه یکبار، جدا از Cron_main.php
+ * در هر اجرا، اگر تمدید فوری یا خریدی در صف تلاش دوباره باشد، حدود ۳۰ ثانیه بعد یک بار دیگر امتحان می‌شود
+ * (قطعی‌های شبکه بین بات و پنل معمولاً چند ده ثانیه‌اند).
  *   * * * * * php /path/to/cron_renewals.php >> /dev/null 2>&1
  *
  * جدا از Cron_main.php اجرا می‌شود تا بررسی حجم و زمان سرویس‌ها روی پنل کند،
@@ -27,6 +29,22 @@ if (!$lock) {
     exit;
 }
 
+$startedAt = time();
 @touch(cronRenewalsHeartbeatPath());
-runRenewalJobs(45, 25);
+runRenewalJobs(30, 15);
 @touch(cronRenewalsHeartbeatPath());
+
+// دور دوم در همان دقیقه
+$secondPassAt = (int)(getenv('CRON_RENEWALS_SECOND_PASS_AT') ?: 30);
+if (renewalRetriesPending()) {
+    $wait = $startedAt + $secondPassAt - time();
+    if ($wait > 0) {
+        sleep($wait);
+    }
+    // اگر دور اول طول کشید، دور دوم کوتاه‌تر است تا اجرا تا دقیقه‌ی بعد تمام شود
+    $left = max(0, 55 - (time() - $startedAt));
+    if ($left >= 10) {
+        runRenewalRetryPass(max(5, $left - 15), max(5, (int)floor(($left - 15) / 2)));
+        @touch(cronRenewalsHeartbeatPath());
+    }
+}

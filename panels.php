@@ -214,24 +214,23 @@ class ManagePanel{
         $Get_Data_Panel = select("marzban_panel", "*", "name_panel", $name_panel,"select");
         if($Get_Data_Panel['type'] == "marzban"){
             $UsernameData = removeuser($Get_Data_Panel['name_panel'],$username);
-            if(isset($UsernameData['detail']) && $UsernameData['detail']){
-                $Output = array(
-                    'status' => 'Unsuccessful',
-                    'msg' => $UsernameData['detail']
-                );
-            }else{
-                $Output = array(
-                    'status' => 'successful',
-                    'username' => $username,
-                );
+            $detail = is_array($UsernameData) ? (string)($UsernameData['detail'] ?? '') : '';
+            // مرزبان بعد از حذف «User successfully deleted» برمی‌گرداند؛ «User not found» یعنی از قبل حذف شده.
+            // جواب خالی یا نامعتبر (قطع/تایم‌اوت) حذف نشده حساب می‌شود.
+            if (!is_array($UsernameData)) {
+                $Output = array('status' => 'Unsuccessful', 'msg' => 'empty or unexpected response from panel');
+            } elseif (stripos($detail, 'deleted') !== false || stripos($detail, 'not found') !== false) {
+                $Output = array('status' => 'successful', 'username' => $username);
+            } else {
+                $Output = array('status' => 'Unsuccessful', 'msg' => $detail !== '' ? $detail : 'unexpected response from panel');
             }
         }
         elseif($Get_Data_Panel['type'] == "x-ui_single"){
             $UsernameData = removeClient($Get_Data_Panel['name_panel'],$username);
-            if(!$UsernameData['success']){
+            if(!is_array($UsernameData) || empty($UsernameData['success'])){
                 $Output = array(
                     'status' => 'Unsuccessful',
-                    'msg' => $UsernameData['msg']
+                    'msg' => is_array($UsernameData) ? ($UsernameData['msg'] ?? '') : 'empty or unexpected response from panel'
                 );
             }else{
                 $Output = array(

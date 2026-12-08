@@ -270,7 +270,8 @@ function reservationRunBuy(array $userRow, int $price, array $payload): array
 // تا دوباره تلاش شود
 // $target: مقدار نهایی expire و data_limit که در تلاش قبلی حساب شده؛ تلاش دوباره همان مقدار را می‌گذارد
 // تا حجم دو بار اضافه نشود. $targetOut مقدار حساب‌شده را برمی‌گرداند.
-function performServiceRenewal(array $userRow, array $nameloc, array $product, array $marzban_list_get, int $priceProduct, bool $deferred = false, ?array $target = null, ?array &$targetOut = null): bool
+// $waitMessageId: پیام «در حال تمدید» کاربر؛ اگر تمدید به صف رفت، بعداً همین پیام به‌روز می‌شود
+function performServiceRenewal(array $userRow, array $nameloc, array $product, array $marzban_list_get, int $priceProduct, bool $deferred = false, ?array $target = null, ?array &$targetOut = null, ?int $waitMessageId = null): bool
 {
     global $pdo, $report_admin_id, $textbotlang, $ManagePanel;
     if (!isset($ManagePanel)) {
@@ -281,13 +282,14 @@ function performServiceRenewal(array $userRow, array $nameloc, array $product, a
     $serviceUsername = (string)$nameloc['username'];
     $usernamepanel = $serviceUsername;
 
-    // از کرون هر دقیقه دوباره تلاش می‌شود، پس آنجا یک بار کافی است
-    $dataAttempts = $deferred ? 1 : 2;
+    // از کرون هر ۳۰ ثانیه دوباره تلاش می‌شود، پس آنجا یک بار کافی است.
+    // تمدید فوری: قطعی‌های شبکه معمولاً چند ثانیه‌اند، پس با فاصله‌ی ۲ و ۵ ثانیه دوباره تلاش می‌شود
+    $retryGaps = $deferred ? [] : RENEWAL_RETRY_GAPS;
     $currentData = null;
-    for ($di = 1; $di <= $dataAttempts; $di++) {
+    for ($di = 0; $di <= count($retryGaps); $di++) {
         $currentData = $ManagePanel->DataUser($nameloc['Service_location'], $serviceUsername);
         if (!empty($currentData) && isset($currentData['username'])) break;
-        if ($di < $dataAttempts) sleep(1);
+        if ($di < count($retryGaps)) sleep($retryGaps[$di]);
     }
     $remainingVolume = 0;
     if (!empty($currentData['data_limit'])) {
@@ -300,7 +302,7 @@ function performServiceRenewal(array $userRow, array $nameloc, array $product, a
         }
         // تمدید لغو نمی‌شود: مبلغ کسرشده می‌ماند و کرون تا موفقیت دوباره تلاش می‌کند
         update("user", "Processing_value_one", "none", "id", $from_id);
-        renewalQueueRetry($userRow, $nameloc, $product, $priceProduct, null, 'panel_data_unavailable');
+        renewalQueueRetry($userRow, $nameloc, $product, $priceProduct, null, 'panel_data_unavailable', $waitMessageId);
         return false;
     }
     $preRemainGB  = round($remainingVolume / pow(1024, 3), 2);
@@ -324,7 +326,7 @@ function performServiceRenewal(array $userRow, array $nameloc, array $product, a
     sendmessage('1201211766', $text_pre_report, null, 'HTML');
 
     $modifyResult = array('status' => 'Unsuccessful', 'msg' => 'Panel Not Found');
-    $maxRetries = $deferred ? 1 : 2;
+    $maxRetries = count($retryGaps) + 1;
     $data_limit = 0;
     $newDate = 0;
     if ($marzban_list_get['type'] == "marzban" || $marzban_list_get['type'] == "x-ui_single") {
@@ -362,7 +364,7 @@ function performServiceRenewal(array $userRow, array $nameloc, array $product, a
                 break;
             }
             if ($attempt < $maxRetries) {
-                sleep(3);
+                sleep($retryGaps[$attempt - 1] ?? 2);
             }
         }
         if (!$alreadyApplied && $renewMode === 'replaceVolume' && is_array($modifyResult) && ($modifyResult['status'] ?? '') === 'successful') {
@@ -374,7 +376,7 @@ function performServiceRenewal(array $userRow, array $nameloc, array $product, a
             return false;
         }
         $msgPanel = is_array($modifyResult) ? ($modifyResult['msg'] ?? 'خطای نامشخص پنل') : 'پاسخ نامعتبر از پنل';
-        renewalQueueRetry($userRow, $nameloc, $product, $priceProduct, $targetOut, (string)$msgPanel);
+        renewalQueueRetry($userRow, $nameloc, $product, $priceProduct, $targetOut, (string)$msgPanel, $waitMessageId);
         return false;
     }
     $keyboardextendfnished = json_encode([
@@ -822,6 +824,8 @@ const DEFERRED_LOW_BYTES = 262144000;        // ۲۵۰ مگ یا کمتر باق
 const DEFERRED_EXPIRE_MARGIN = 3600;         // ۱ ساعت یا کمتر تا انقضا = پایان زمان
 const DEFERRED_ADMIN_ALERT_SECONDS = 1800;   // اگر ۳۰ دقیقه اعمال نشد، به ادمین خبر داده می‌شود (تمدید لغو نمی‌شود)
 const PURCHASE_NOTICE_SECONDS = 180;         // اگر خرید تا ۳ دقیقه ساخته نشد، «سرور پاسخ نمی‌دهد» به کاربر و ادمین گفته می‌شود
+const RENEWAL_NOTICE_SECONDS = 180;          // اگر تمدید فوری تا ۳ دقیقه انجام نشد، «سرور پاسخ نمی‌دهد» به کاربر و ادمین گفته می‌شود
+const RENEWAL_RETRY_GAPS = [2, 5];           // تمدید فوری: فاصله‌ی تلاش‌های دوباره (ثانیه) قبل از رفتن به صف
 const DEFERRED_STALE_PROCESSING = 900;       // ردیف گیرکرده در processing بعد از ۱۵ دقیقه آزاد می‌شود
 
 // پنلی که در همین اجرای کرون جواب نداده (قطع یا تایم‌اوت)، تا اجرای بعد دوباره صدا زده نمی‌شود تا بقیه‌ی کارها پشت تایم‌اوت آن نمانند
@@ -844,12 +848,17 @@ function reservationNotePanelResponse(string $location, $out): void
 }
 
 // تمدیدی که به خاطر خطای پنل انجام نشد: مبلغ کسرشده می‌ماند و کرون هر دقیقه تا موفقیت تلاش می‌کند
-function renewalQueueRetry(array $userRow, array $invoice, array $product, int $price, ?array $target, string $reason): int
+function renewalQueueRetry(array $userRow, array $invoice, array $product, int $price, ?array $target, string $reason, ?int $waitMessageId = null): int
 {
-    global $pdo, $report_admin_id;
+    global $pdo;
     reservationEnsureTable();
     $userId = (string)$userRow['id'];
     $serviceUsername = (string)$invoice['username'];
+    // کاربر تا RENEWAL_NOTICE_SECONDS فقط پیام «در حال تمدید» را می‌بیند؛ قطعی‌های کوتاه معمولاً تا آن موقع برطرف
+    // و تمدید انجام می‌شود. اگر نشد، به کاربر و ادمین خبر داده می‌شود (deferredRenewalRetry)
+    if (!$waitMessageId) {
+        $waitMessageId = telegramMessageId(sendmessage($userId, "⏳ در حال انجام فرایند تمدید هستیم، لطفاً چند لحظه صبر کنید...", null, 'HTML'));
+    }
     $payload = [
         'username' => $serviceUsername,
         'code_product' => $product['code_product'] ?? '',
@@ -857,6 +866,9 @@ function renewalQueueRetry(array $userRow, array $invoice, array $product, int $
         'immediate' => true,
         'first_failed_at' => time(),
         'last_error' => mb_substr($reason, 0, 300),
+        'location' => (string)($invoice['Service_location'] ?? ''),
+        'tg_username' => (string)($userRow['username'] ?? ''),
+        'wait_message_id' => $waitMessageId,
     ];
     if ($target !== null) {
         $payload['target'] = $target;
@@ -864,19 +876,48 @@ function renewalQueueRetry(array $userRow, array $invoice, array $product, int $
     $now = time();
     $pdo->prepare("INSERT INTO reservation (id_user, type, price, payload, status, note, created_at, updated_at) VALUES (?, 'renew_deferred', ?, ?, 'queued', ?, ?, ?)")
         ->execute([$userId, $price, json_encode($payload, JSON_UNESCAPED_UNICODE), mb_substr($reason, 0, 250), $now, $now]);
-    $id = (int)$pdo->lastInsertId();
+    return (int)$pdo->lastInsertId();
+}
 
-    $svc = htmlspecialchars($serviceUsername, ENT_QUOTES, 'UTF-8');
-    sendmessage($userId, "⏳ سرور سرویس <code>{$svc}</code> در حال حاضر پاسخ نمی‌دهد.\n\n✅ تمدید شما ثبت شده و مبلغ آن محفوظ است؛ به محض در دسترس شدن سرور، تمدید به‌صورت خودکار انجام می‌شود و به شما اطلاع داده می‌شود. نیازی به تمدید دوباره نیست.", json_encode([
+// بعد از RENEWAL_NOTICE_SECONDS که تمدید انجام نشد: پیام «سرور پاسخ نمی‌دهد» به کاربر و گزارش خطا به ادمین
+function renewalRetrySendNotice(string $userId, array &$payload): void
+{
+    global $report_admin_id;
+    $svc = htmlspecialchars((string)($payload['username'] ?? ''), ENT_QUOTES, 'UTF-8');
+    $payload['notice_sent'] = time();
+    $payload['notice_message_id'] = telegramMessageId(sendmessage($userId, "⏳ سرور سرویس <code>{$svc}</code> در حال حاضر پاسخ نمی‌دهد.\n\n✅ تمدید شما ثبت شده و مبلغ آن محفوظ است؛ به محض در دسترس شدن سرور، تمدید به‌صورت خودکار انجام می‌شود و به شما اطلاع داده می‌شود. نیازی به تمدید دوباره نیست.", json_encode([
         'inline_keyboard' => [
-            [['text' => '🏠 بازگشت به اطلاعات سرویس', 'callback_data' => 'product_' . $serviceUsername]],
+            [['text' => '🏠 بازگشت به اطلاعات سرویس', 'callback_data' => 'product_' . (string)($payload['username'] ?? '')]],
         ]
-    ]), 'HTML');
+    ]), 'HTML'));
     if (!empty($report_admin_id)) {
-        $tg = htmlspecialchars((string)($userRow['username'] ?? ''), ENT_QUOTES, 'UTF-8');
-        sendmessage($report_admin_id, "⚠️ تمدید با خطای پنل مواجه شد و در صف تلاش دوباره قرار گرفت (لغو نمی‌شود)\n\n👤 یوزر: <code>{$userId}</code> @{$tg}\n🖥 پنل: " . htmlspecialchars((string)$invoice['Service_location'], ENT_QUOTES, 'UTF-8') . "\n👤 نام کاربری پنل: <code>{$svc}</code>\n❌ خطا: <code>" . htmlspecialchars($reason, ENT_QUOTES, 'UTF-8') . "</code>", null, 'HTML');
+        $payload['admin_message_id'] = telegramMessageId(sendmessage($report_admin_id, renewalRetryAdminText($userId, $payload), null, 'HTML'));
     }
-    return $id;
+}
+
+function renewalRetryAdminText(string $userId, array $payload): string
+{
+    $tg = htmlspecialchars((string)($payload['tg_username'] ?? ''), ENT_QUOTES, 'UTF-8');
+    return "⚠️ تمدید با خطای پنل مواجه شد و در صف تلاش دوباره قرار گرفت (لغو نمی‌شود)\n\n👤 یوزر: <code>{$userId}</code>" . ($tg !== '' ? " @{$tg}" : '')
+        . "\n🖥 پنل: " . htmlspecialchars((string)($payload['location'] ?? ''), ENT_QUOTES, 'UTF-8')
+        . "\n👤 نام کاربری پنل: <code>" . htmlspecialchars((string)($payload['username'] ?? ''), ENT_QUOTES, 'UTF-8') . "</code>"
+        . "\n❌ خطا: <code>" . htmlspecialchars((string)($payload['last_error'] ?? ''), ENT_QUOTES, 'UTF-8') . "</code>";
+}
+
+// تمدید بالاخره انجام شد: پیام‌های انتظار و خطا به‌روز می‌شوند تا در چت نمانند
+function renewalRetryResolveMessages(string $userId, array $payload): void
+{
+    global $report_admin_id;
+    if (!empty($payload['wait_message_id'])) {
+        Editmessagetext($userId, (int)$payload['wait_message_id'], "✅ تمدید سرویس شما انجام شد.", null);
+    }
+    if (!empty($payload['notice_message_id'])) {
+        Editmessagetext($userId, (int)$payload['notice_message_id'], "✅ سرور در دسترس قرار گرفت و تمدید سرویس شما انجام شد.", null);
+    }
+    if (!empty($payload['admin_message_id']) && !empty($report_admin_id)) {
+        $minutes = max(1, (int)round((time() - (int)($payload['first_failed_at'] ?? time())) / 60));
+        Editmessagetext($report_admin_id, (int)$payload['admin_message_id'], renewalRetryAdminText($userId, $payload) . "\n\n✅ برطرف شد: تمدید بعد از {$minutes} دقیقه انجام شد.", null, 'HTML');
+    }
 }
 
 function renewalIsImmediateRetry(array $row): bool
@@ -1087,6 +1128,9 @@ function deferredRenewalApply(array $row, ?array $currentData = null): string
     if (performServiceRenewal($userRow, $invoice, $product, $panel, $price, true, $target, $targetOut)) {
         $pdo->prepare("UPDATE reservation SET status = 'done', payload = ?, updated_at = ? WHERE id = ?")
             ->execute([json_encode($payload, JSON_UNESCAPED_UNICODE), time(), $id]);
+        if ($immediate) {
+            renewalRetryResolveMessages($userId, $payload);
+        }
         return 'applied';
     }
     // مقدار نهایی حساب‌شده نگه داشته می‌شود تا تلاش بعدی حجم را دوباره اضافه نکند
@@ -1101,6 +1145,13 @@ function deferredRenewalRetry(array $row, array $payload, string $reason): strin
     global $pdo, $report_admin_id;
     $id = (int)$row['id'];
     $payload['first_failed_at'] = $payload['first_failed_at'] ?? time();
+    $payload['last_error'] = $reason;
+    // تمدید فوری: اگر تا ۳ دقیقه انجام نشد، به کاربر و ادمین خبر داده می‌شود
+    // (ردیف‌های قدیمی که پیامشان را همان اول گرفته‌اند wait_message_id ندارند)
+    if (!empty($payload['immediate']) && empty($payload['notice_sent']) && array_key_exists('wait_message_id', $payload)
+        && time() - (int)$payload['first_failed_at'] >= RENEWAL_NOTICE_SECONDS) {
+        renewalRetrySendNotice((string)$row['id_user'], $payload);
+    }
     // تمدید هیچ‌وقت لغو نمی‌شود؛ فقط اگر طولانی شد یک بار به ادمین خبر داده می‌شود
     if (empty($payload['admin_alerted']) && time() - (int)$payload['first_failed_at'] >= DEFERRED_ADMIN_ALERT_SECONDS) {
         $payload['admin_alerted'] = time();
@@ -1116,7 +1167,8 @@ function deferredRenewalRetry(array $row, array $payload, string $reason): strin
 
 // از کرون (هر دقیقه) صدا زده می‌شود. $budgetSeconds: بعد از این مدت ردیف جدیدی شروع نمی‌شود
 // تا بقیه‌ی کارهای کرون پشت یک پنل کند نمانند؛ ردیف‌های باقی‌مانده در اجرای بعد اول بررسی می‌شوند.
-function processDueDeferredRenewals(int $limit = 100, int $budgetSeconds = 0): array
+// $onlyImmediate: فقط تمدیدهای فوری که به خاطر خطای پنل در صف‌اند (برای دور دوم کرون در همان دقیقه)
+function processDueDeferredRenewals(int $limit = 100, int $budgetSeconds = 0, bool $onlyImmediate = false): array
 {
     global $pdo;
     $counts = [];
@@ -1131,6 +1183,9 @@ function processDueDeferredRenewals(int $limit = 100, int $budgetSeconds = 0): a
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
             // سرویسی که هنوز حجم و زمان زیادی دارد لازم نیست هر دقیقه از پنل پرسیده شود
             $payload = json_decode((string)$row['payload'], true) ?: [];
+            if ($onlyImmediate && empty($payload['immediate'])) {
+                continue;
+            }
             if (empty($payload['immediate']) && (int)($payload['next_check_at'] ?? 0) > time()) {
                 $counts['later'] = ($counts['later'] ?? 0) + 1;
                 continue;
@@ -1263,4 +1318,124 @@ function runRenewalJobs(int $deferredBudget, int $purchaseBudget): void
     } catch (Throwable $e) {
         $log('purchase retries failed: ' . $e->getMessage());
     }
+    // سرویس‌هایی که حذفشان از پنل به خاطر قطعی پنل انجام نشد
+    try {
+        $removeCounts = processPanelRemovals(50, 15);
+        if (!empty($removeCounts['removed'])) {
+            $log('panel removals ' . json_encode($removeCounts));
+        }
+    } catch (Throwable $e) {
+        $log('panel removals failed: ' . $e->getMessage());
+    }
+}
+
+// دور دوم کرون در همان دقیقه (حدود ۳۰ ثانیه بعد از دور اول): فقط تمدیدهای فوری و خریدهایی که به خاطر
+// خطای پنل در صف‌اند دوباره امتحان می‌شوند تا بعد از یک قطعی کوتاه، کاربر زودتر سرویسش را بگیرد.
+function runRenewalRetryPass(int $deferredBudget, int $purchaseBudget): void
+{
+    global $pdo;
+    $log = function (string $msg): void {
+        @error_log('[' . date('Y-m-d H:i:s') . '] ' . $msg . PHP_EOL, 3, ini_get('error_log'));
+    };
+    // پنلی که در دور اول جواب نداد، الان دوباره امتحان می‌شود
+    $GLOBALS['reservationDownPanels'] = [];
+    try {
+        $deferredCounts = processDueDeferredRenewals(100, $deferredBudget, true);
+        if (!empty($deferredCounts['applied'])) {
+            $log('deferred renewals (2nd pass) ' . json_encode($deferredCounts));
+        }
+    } catch (Throwable $e) {
+        $log('deferred renewals (2nd pass) failed: ' . $e->getMessage());
+    }
+    try {
+        $purchaseCounts = processPurchaseRetries(50, $purchaseBudget);
+        if (!empty($purchaseCounts['created'])) {
+            $log('purchase retries (2nd pass) ' . json_encode($purchaseCounts));
+        }
+    } catch (Throwable $e) {
+        $log('purchase retries (2nd pass) failed: ' . $e->getMessage());
+    }
+}
+
+// آیا تمدید فوری یا خریدی در صف تلاش دوباره هست؟ (اگر نه، دور دوم کرون لازم نیست)
+function renewalRetriesPending(): bool
+{
+    global $pdo;
+    try {
+        reservationEnsureTable();
+        $stmt = $pdo->query("SELECT COUNT(*) FROM reservation WHERE status = 'queued' AND (type = 'buy_retry' OR (type = 'renew_deferred' AND payload LIKE '%\"immediate\":true%'))");
+        return (int)$stmt->fetchColumn() > 0;
+    } catch (Throwable $e) {
+        return false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// حذف سرویس از پنل: اگر پنل در آن لحظه جواب نداد، حذف در صف می‌ماند و کرون تا انجام شدن دوباره تلاش می‌کند
+// (قبلاً حذف ناموفق نادیده گرفته می‌شد و کاربر برای همیشه در پنل می‌ماند)
+// ---------------------------------------------------------------------------
+function panelRemoveUserOrQueue(string $location, string $username, string $userId = ''): bool
+{
+    global $ManagePanel, $pdo;
+    if ($location === '' || $username === '') {
+        return false;
+    }
+    if (!isset($ManagePanel)) {
+        $ManagePanel = new ManagePanel();
+    }
+    $out = $ManagePanel->RemoveUser($location, $username);
+    if (is_array($out) && ($out['status'] ?? '') === 'successful') {
+        return true;
+    }
+    try {
+        reservationEnsureTable();
+        $payload = json_encode(['location' => $location, 'username' => $username, 'last_error' => mb_substr((string)($out['msg'] ?? ''), 0, 200)], JSON_UNESCAPED_UNICODE);
+        $exists = $pdo->prepare("SELECT id FROM reservation WHERE type = 'panel_remove' AND status IN ('queued', 'processing') AND payload LIKE ? LIMIT 1");
+        $exists->execute(['%"username":' . json_encode($username) . '%']);
+        if (!$exists->fetchColumn()) {
+            $now = time();
+            $pdo->prepare("INSERT INTO reservation (id_user, type, price, payload, status, note, created_at, updated_at) VALUES (?, 'panel_remove', 0, ?, 'queued', ?, ?, ?)")
+                ->execute([$userId, $payload, mb_substr((string)($out['msg'] ?? ''), 0, 250), $now, $now]);
+        }
+    } catch (Throwable $e) {
+        error_log('panelRemoveUserOrQueue failed: ' . $e->getMessage());
+    }
+    return false;
+}
+
+// از کرون تمدید هر دقیقه صدا زده می‌شود
+function processPanelRemovals(int $limit = 50, int $budgetSeconds = 0): array
+{
+    global $pdo, $ManagePanel;
+    $counts = [];
+    $startedAt = time();
+    try {
+        reservationEnsureTable();
+        if (!isset($ManagePanel)) {
+            $ManagePanel = new ManagePanel();
+        }
+        $stmt = $pdo->prepare("SELECT * FROM reservation WHERE type = 'panel_remove' AND status = 'queued' ORDER BY updated_at ASC LIMIT " . (int)$limit);
+        $stmt->execute();
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $payload = json_decode((string)$row['payload'], true) ?: [];
+            $location = (string)($payload['location'] ?? '');
+            if (($budgetSeconds > 0 && time() - $startedAt >= $budgetSeconds) || reservationPanelSkipped($location)) {
+                $counts['next_run'] = ($counts['next_run'] ?? 0) + 1;
+                continue;
+            }
+            $out = $ManagePanel->RemoveUser($location, (string)($payload['username'] ?? ''));
+            if (is_array($out) && ($out['status'] ?? '') === 'successful') {
+                $pdo->prepare("UPDATE reservation SET status = 'done', updated_at = ? WHERE id = ?")->execute([time(), (int)$row['id']]);
+                $counts['removed'] = ($counts['removed'] ?? 0) + 1;
+            } else {
+                reservationNotePanelResponse($location, $out);
+                $pdo->prepare("UPDATE reservation SET note = ?, updated_at = ? WHERE id = ?")
+                    ->execute([mb_substr((string)($out['msg'] ?? ''), 0, 250), time(), (int)$row['id']]);
+                $counts['retry'] = ($counts['retry'] ?? 0) + 1;
+            }
+        }
+    } catch (Throwable $e) {
+        error_log('processPanelRemovals failed: ' . $e->getMessage());
+    }
+    return $counts;
 }

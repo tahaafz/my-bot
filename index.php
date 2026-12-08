@@ -659,7 +659,7 @@ function revertAutoApprovedCartPayment(string $orderId): array
     $location = (string)($invoice['Service_location'] ?? '');
     $username = (string)($invoice['username'] ?? '');
     if ($location !== '' && $username !== '') {
-        $ManagePanel->RemoveUser($location, $username);
+        panelRemoveUserOrQueue($location, $username, (string)$userId);
     }
     markInvoiceRemovedByAdmin($invoice);
     update("user", "disable_auto_receipt_approval", 1, "id", $userId);
@@ -1930,7 +1930,8 @@ telegram('sendMessage', [
 	    }
 	    Editmessagetext($from_id, $message_id, "⏳ در حال انجام فرایند تمدید هستیم، لطفاً چند لحظه صبر کنید...", null);
 	    reservationClearPending((string)$from_id, ['renew', 'renew_deferred'], $serviceUsername);
-	    performServiceRenewal($user, $nameloc, $product, $marzban_list_get, $priceProduct);
+	    $renewTargetOut = null;
+	    performServiceRenewal($user, $nameloc, $product, $marzban_list_get, $priceProduct, false, null, $renewTargetOut, (int)$message_id);
 } elseif (preg_match('/^confirmdeferred-(.*)/', $datain, $dataget)) {
     $codeproduct = $dataget[1];
     if (($user['Processing_value_one'] ?? '') !== $codeproduct || empty($user['Processing_value'])) {
@@ -2014,7 +2015,7 @@ telegram('sendMessage', [
         $pricePerGB = $priceProduct / $volumeGB;
         $refund = (int)(ceil($remainingGB * $pricePerGB / 1000) * 1000);
     }
-    $ManagePanel->RemoveUser($nameloc['Service_location'], $username);
+    panelRemoveUserOrQueue((string)$nameloc['Service_location'], (string)$username, (string)$from_id);
     update("invoice", "Status", "removedbyuser", "username", $username);
     $deferredRefund = deferredRenewalCancelForService((string)$from_id, $username);
     if ($refund > 0) {
@@ -5693,9 +5694,8 @@ if ($text == "❌ حذف سرویس کاربر") {
 } elseif ($user['step'] == "removeservice") {
     $info_product = select("invoice", "*", "username", $text, "select");
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $info_product['Service_location'], "select");
-    $DataUserOut = $ManagePanel->DataUser($marzban_list_get['name_panel'], $text);
-    if (isset ($DataUserOut['status'])) {
-        $ManagePanel->RemoveUser($marzban_list_get['name_panel'], $text);
+    if ($marzban_list_get) {
+        panelRemoveUserOrQueue((string)$marzban_list_get['name_panel'], (string)$text, (string)($info_product['id_user'] ?? ''));
     }
     $stmt = $pdo->prepare("DELETE FROM invoice WHERE username = ?");
     $stmt->bindParam(1, $text);
@@ -6504,9 +6504,8 @@ if ($text == "🌟 مبلغ هدیه استارت") {
     sendmessage($from_id, "✅ با موفقیت ثبت گردید", $keyboardadmin, 'HTML');
     step("home", $from_id);
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
-    $DataUserOut = $ManagePanel->DataUser($marzban_list_get['name_panel'], $user['Processing_value']);
-    if (isset ($DataUserOut['status'])) {
-        $ManagePanel->RemoveUser($marzban_list_get['name_panel'], $user['Processing_value']);
+    if ($marzban_list_get) {
+        panelRemoveUserOrQueue((string)$marzban_list_get['name_panel'], (string)$user['Processing_value'], (string)($nameloc['id_user'] ?? ''));
     }
     update("cancel_service", "status", "accept", "username", $user['Processing_value']);
     update("invoice", "status", "removedbyadmin", "username", $user['Processing_value']);

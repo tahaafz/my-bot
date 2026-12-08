@@ -54,7 +54,7 @@ function login($url,$username,$password,$force = false){
         CURLOPT_COOKIEJAR => $cookiePath,
         CURLOPT_COOKIEFILE => $cookiePath,
     ));
-    $response = curl_exec($curl);
+    $response = panelCurlExec($curl);
     if (curl_error($curl)) {
         $token = [];
         $token['error'] = curl_error($curl);
@@ -205,6 +205,10 @@ function removeClient($location,$username){
     global $connect;
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $location,"select");
     $data_user = get_clinets($username,$location);
+    if (empty($data_user['id'])) {
+        // کلاینت پیدا نشد: اگر لیست اینباندها خوانده شد یعنی از قبل حذف شده؛ اگر نه، پنل جواب نداده
+        return empty($GLOBALS['panel_last_transport_failed']) ? ['success' => true, 'msg' => 'not found'] : null;
+    }
     $response = xui_request($marzban_list_get, 'POST', "/panel/api/inbounds/{$marzban_list_get['inboundid']}/delClient/" . rawurlencode($data_user['id']));
     return json_decode($response['body'],true);
 }

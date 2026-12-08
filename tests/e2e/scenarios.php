@@ -101,7 +101,7 @@ function runCron(): string
 function runRenewalsCron(): string
 {
     global $W;
-    return (string)shell_exec('cd ' . escapeshellarg("$W/x/bot") . ' && php cron_renewals.php 2>&1');
+    return (string)shell_exec('cd ' . escapeshellarg("$W/x/bot") . ' && CRON_RENEWALS_SECOND_PASS_AT=1 php cron_renewals.php 2>&1');
 }
 
 function clearRenewalsHeartbeat(): void
@@ -603,7 +603,7 @@ scenario('32. Instant renewal during a panel outage is never cancelled: money ke
     callback('1034', 'confirmserivce-p1');
     $c = calls('1034');
     check((int)user('1034')['Balance'] === 0, 'money stays charged', user('1034')['Balance']);
-    check(anyText($c, 'تمدید شما ثبت شده') && !anyText($c, 'برگشت'), 'user told it will be done automatically, no refund', texts($c));
+    check(!anyText($c, 'برگشت') && !anyText($c, 'پاسخ نمی‌دهد'), 'no refund and no outage notice in the first 3 minutes', texts($c));
     $row = deferredRow('1034');
     check($row && $row['status'] === 'queued' && str_contains($row['payload'], '"immediate":true'), 'queued for retry', $row);
     check(!in_array('cancel_deferred_' . ($row['id'] ?? 0), buttons($c), true), 'no cancel button for it');
@@ -999,6 +999,72 @@ scenario('40. Renewals and purchase retries run in their own cron; Cron_main tak
     check((one("SELECT status FROM reservation WHERE id_user = '1050' AND type = 'buy_retry'")['status'] ?? null) === 'done', 'cron_renewals not running: Cron_main does it instead');
     clearRenewalsHeartbeat();
 });
+
+scenario('41. Expired service: if the panel cannot delete it, the deletion is retried until it goes through', function () {
+    global $PANEL_STATE;
+    seedUser('1051', 0);
+    seedService('1051', 'svc1051', 10);
+    setPanelUser('svc1051', ['expire' => time() - 4 * 86400]);
+    touch($PANEL_STATE . '.fail');
+    runCron();
+    $inv = invoices('1051');
+    $q = one("SELECT * FROM reservation WHERE type = 'panel_remove' AND payload LIKE '%svc1051%'");
+    check(($inv[0]['Status'] ?? $inv[0]['status'] ?? '') === 'deleted' && isset(panelState()['svc1051']) && $q && $q['status'] === 'queued', 'panel refused: invoice closed, panel deletion queued', [$inv, $q]);
+    runCron();
+    check((int)one("SELECT COUNT(*) c FROM reservation WHERE type = 'panel_remove' AND payload LIKE '%svc1051%'")['c'] === 1 && isset(panelState()['svc1051']), 'still failing: kept in the queue once');
+    unlink($PANEL_STATE . '.fail');
+    runCron();
+    check(!isset(panelState()['svc1051']) && one("SELECT status FROM reservation WHERE id = ?", [$q['id']])['status'] === 'done', 'panel back: user deleted from the panel', panelState()['svc1051'] ?? null);
+    seedUser('1052', 0);
+    seedService('1052', 'svc1052', 10);
+    setPanelUser('svc1052', ['expire' => time() - 4 * 86400]);
+    runCron();
+    check(!isset(panelState()['svc1052']) && !one("SELECT id FROM reservation WHERE type = 'panel_remove' AND payload LIKE '%svc1052%'"), 'panel healthy: deleted at once, nothing queued');
+});
+
+scenario('42. Instant renewal hit by a short outage: no alarm if it goes through within 3 minutes; notice after 3 minutes, updated once done', function () {
+    global $PANEL_STATE;
+    $admin = fn() => array_merge(calls('901'), calls('902'), calls('900'));
+    // قطعی کوتاه: در کمتر از ۳ دقیقه انجام می‌شود
+    seedUser('1060', 200000);
+    seedService('1060', 'svc1060', 10);
+    callback('1060', 'extend_svc1060');
+    callback('1060', 'serviceextendselect_p1');
+    touch($PANEL_STATE . '.down');
+    mark();
+    callback('1060', 'confirmserivce-p1');
+    check(!anyText(calls('1060'), 'پاسخ نمی‌دهد') && !anyText($admin(), 'تمدید با خطای پنل'), 'no notice to user or admin right away', [texts(calls('1060')), texts($admin())]);
+    check(anyText(calls('1060'), 'در حال انجام فرایند تمدید'), 'user sees "renewing, please wait"', texts(calls('1060')));
+    unlink($PANEL_STATE . '.down');
+    mark();
+    runRenewalsCron();
+    check(deferredRow('1060')['status'] === 'done', 'renewed by the retry cron', deferredRow('1060'));
+    check(anyText(calls('1060'), 'تمدید سرویس شما انجام شد') && !anyText($admin(), 'تمدید با خطای پنل'), 'waiting message turned into "done", admin never alerted', [texts(calls('1060')), texts($admin())]);
+
+    // قطعی طولانی: بعد از ۳ دقیقه پیام می‌رود و بعد از انجام شدن به‌روز می‌شود
+    seedUser('1061', 200000);
+    seedService('1061', 'svc1061', 10);
+    callback('1061', 'extend_svc1061');
+    callback('1061', 'serviceextendselect_p1');
+    touch($PANEL_STATE . '.down');
+    callback('1061', 'confirmserivce-p1');
+    $row = deferredRow('1061');
+    $payload = json_decode($row['payload'], true);
+    $payload['first_failed_at'] = time() - 200;
+    q("UPDATE reservation SET payload = ? WHERE id = ?", [json_encode($payload, JSON_UNESCAPED_UNICODE), $row['id']]);
+    mark();
+    runRenewalsCron();
+    check(anyText(calls('1061'), 'پاسخ نمی‌دهد') && anyText($admin(), 'تمدید با خطای پنل'), 'after 3 minutes: user and admin are told', [texts(calls('1061')), texts($admin())]);
+    mark();
+    runRenewalsCron();
+    check(!anyText(calls('1061'), 'پاسخ نمی‌دهد') && !anyText($admin(), 'تمدید با خطای پنل مواجه'), 'told only once', [texts(calls('1061')), texts($admin())]);
+    unlink($PANEL_STATE . '.down');
+    mark();
+    runRenewalsCron();
+    $edits = array_filter(array_merge(calls('1061'), $admin()), fn($x) => $x['method'] === 'editmessagetext');
+    check(deferredRow('1061')['status'] === 'done' && anyText($edits, 'سرور در دسترس قرار گرفت') && anyText($edits, 'برطرف شد'), 'done: notice and admin message updated', texts($edits));
+});
+
 
 // ---------------------------------------------------------------------------
 $failed = array_filter($results, fn($r) => !$r[1]);

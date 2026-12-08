@@ -413,7 +413,7 @@ foreach ($byPanel as $panelName => $invoices) {
                     // ── اگر ۳ روز از limited شدن گذشت → سافت دیلیت ─
                     $limitedSince = strtotime($row['notif_limited_at']);
                     if ($limitedSince && (time() - $limitedSince) >= DELETE_AFTER_DAYS * 86400) {
-                        $ManagePanel->RemoveUser($panelName, $uname);
+                        $removed = panelRemoveUserOrQueue((string)$panelName, (string)$uname, (string)$userId);
                         $pdo->prepare("
                             UPDATE invoice
                             SET status               = 'deleted',
@@ -423,6 +423,7 @@ foreach ($byPanel as $panelName => $invoices) {
                             WHERE id_invoice = ?
                         ")->execute([$inv]);
                         cron_log('service soft-deleted (limited 3+ days)', [
+                            'panel_remove' => $removed ? 'removed' : 'queued for retry',
                             'inv'   => $inv,
                             'user'  => $uname,
                             'panel' => $panelName,
@@ -478,7 +479,7 @@ foreach ($byPanel as $panelName => $invoices) {
 
                     // ── سافت دیلیت بعد از DELETE_AFTER_DAYS روز ──
                     if ($remainDays !== PHP_INT_MAX && $remainDays <= -DELETE_AFTER_DAYS) {
-                        $removeResult = $ManagePanel->RemoveUser($panelName, $uname);
+                        $removed = panelRemoveUserOrQueue((string)$panelName, (string)$uname, (string)$userId);
                         $pdo->prepare("
                             UPDATE invoice
                             SET status               = 'deleted',
@@ -491,7 +492,7 @@ foreach ($byPanel as $panelName => $invoices) {
                             'inv'         => $inv,
                             'user'        => $uname,
                             'panel'       => $panelName,
-                            'panel_remove' => ($removeResult['status'] ?? 'failed'),
+                            'panel_remove' => $removed ? 'removed' : 'queued for retry',
                         ]);
                         continue;
                     }
