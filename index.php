@@ -2358,6 +2358,10 @@ if ($text == $datatextbot['text_support']) {
 } elseif ($datain == "support") {
     sendmessage($from_id, $textbotlang['users']['support']['sendmessageuser'], $backuser, 'HTML');
     step('gettextpm', $from_id);
+} elseif ($user['step'] == 'gettextpm' && supportMessageIsNavigation($update, (string)$text, $datatextbot)) {
+    // کاربر به جای نوشتن پیام، دکمه‌ی دیگری زد (پشیمان شد): این پیام پشتیبانی نیست و برای ادمین فرستاده نمی‌شود.
+    // اگر همان دکمه مرحله‌ی دیگری را شروع کرده باشد، دست نمی‌خورد
+    $pdo->prepare("UPDATE user SET step = 'home' WHERE id = ? AND step = 'gettextpm'")->execute([$from_id]);
 } elseif ($user['step'] == 'gettextpm') {
     sendmessage($from_id, $textbotlang['users']['support']['sendmessageadmin'], $keyboard, 'HTML');
     $Response = json_encode([

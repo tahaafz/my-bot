@@ -1066,6 +1066,25 @@ scenario('42. Instant renewal hit by a short outage: no alarm if it goes through
 });
 
 
+scenario('43. Support: tapping another button instead of writing is not sent to the admins as a support message', function () {
+    $admin = fn() => array_merge(calls('900'), calls('901'), calls('902'));
+    seedUser('1070', 0);
+    callback('1070', 'support');
+    check(user('1070')['step'] === 'gettextpm', 'waiting for the support message');
+    mark();
+    callback('1070', 'backorder');
+    check(!anyText($admin(), 'یک پیام از کاربر دریافت شد'), 'inline button: nothing sent to admins', texts($admin()));
+    check(user('1070')['step'] === 'home', 'support step left');
+    callback('1070', 'support');
+    mark();
+    message('1070', '/start');
+    check(!anyText($admin(), 'یک پیام از کاربر دریافت شد'), '/start: nothing sent to admins', texts($admin()));
+    callback('1070', 'support');
+    mark();
+    message('1070', 'سلام، سرویسم وصل نمی‌شه');
+    check(anyText($admin(), 'سرویسم وصل نمی‌شه'), 'a real message still reaches the admins', texts($admin()));
+});
+
 // ---------------------------------------------------------------------------
 $failed = array_filter($results, fn($r) => !$r[1]);
 echo "\n" . (count($results) - count($failed)) . " passed, " . count($failed) . " failed\n";

@@ -503,3 +503,26 @@ function markTrustedReceiptReview(string $orderId, string $status, string $revie
         WHERE id_order = ?");
     $stmt->execute([$status, $reviewedBy, $problemNote, date('Y-m-d H:i:s'), $orderId]);
 }
+
+
+// در مرحله‌ی «ارسال پیام به پشتیبانی»: آیا این آپدیت زدن یک دکمه است و نه پیام کاربر؟
+// (دکمه‌های شیشه‌ای، دکمه‌های منوی اصلی و دستورهایی مثل /start)
+function supportMessageIsNavigation($update, string $text, array $menuTexts): bool
+{
+    if (is_array($update) && isset($update['callback_query'])) {
+        return true;
+    }
+    $text = trim($text);
+    if ($text === '') {
+        return false;
+    }
+    if ($text[0] === '/') {
+        return true;
+    }
+    foreach ($menuTexts as $label) {
+        if (is_string($label) && $label !== '' && trim($label) === $text) {
+            return true;
+        }
+    }
+    return false;
+}
