@@ -1085,6 +1085,45 @@ scenario('43. Support: tapping another button instead of writing is not sent to 
     check(anyText($admin(), 'سرویسم وصل نمی‌شه'), 'a real message still reaches the admins', texts($admin()));
 });
 
+scenario('44. Broadcast with a photo and caption: previewed, queued and sent to users as a photo', function () {
+    global $W;
+    $info = "$W/x/bot/cron/info";
+    $users = "$W/x/bot/cron/users.json";
+    @unlink($info);
+    @unlink($users);
+    seedUser('900', 0);
+    seedUser('1080', 0);
+    $photoMessage = function (string $caption) {
+        post(['update_id' => random_int(1, 1 << 30), 'message' => [
+            'message_id' => random_int(100, 100000), 'from' => ['id' => 900, 'username' => 'u900', 'first_name' => 'T'],
+            'chat' => ['id' => 900, 'type' => 'private'], 'date' => time(),
+            'photo' => [['file_id' => 'small_id', 'width' => 90], ['file_id' => 'big_photo_id', 'width' => 1280]],
+            'caption' => $caption,
+        ]]);
+    };
+    message('900', '✉️ ارسال همگانی');
+    mark();
+    $photoMessage('🔥 تخفیف ویژه');
+    $preview = array_values(array_filter(calls('900'), fn($c) => $c['method'] === 'sendphoto'));
+    check($preview && $preview[0]['params']['photo'] === 'big_photo_id' && user('900')['step'] === 'gettextforsendall', 'photo previewed to the admin, waiting for confirm', [texts(calls('900')), user('900')['step']]);
+    message('900', 'تایید');
+    $queued = is_file($info) ? json_decode(file_get_contents($info), true) : null;
+    check(is_array($queued) && ($queued['photo'] ?? '') === 'big_photo_id' && $queued['text'] === '🔥 تخفیف ویژه', 'photo and caption queued', $queued);
+    file_put_contents($users, json_encode([['id' => '1080']]));
+    mark();
+    shell_exec('cd ' . escapeshellarg("$W/x/bot/cron") . ' && php sendmessage.php 2>&1');
+    $sent = array_values(array_filter(calls('1080'), fn($c) => $c['method'] === 'sendphoto'));
+    check($sent && $sent[0]['params']['photo'] === 'big_photo_id' && $sent[0]['params']['caption'] === '🔥 تخفیف ویژه' && !empty($sent[0]['params']['reply_markup']), 'user gets the photo with caption and the main menu', calls('1080'));
+    @unlink($info);
+    @unlink($users);
+
+    message('900', '📌 ارسال همگانی با پین');
+    mark();
+    $photoMessage(str_repeat('ب', 1100));
+    check(anyText(calls('900'), '۱,۰۲۴') && user('900')['step'] === 'getconfirmsendallpin', 'caption over 1024 characters: told why, still waiting', [texts(calls('900')), user('900')['step']]);
+    q("UPDATE user SET step = 'home' WHERE id = '900'");
+});
+
 // ---------------------------------------------------------------------------
 $failed = array_filter($results, fn($r) => !$r[1]);
 echo "\n" . (count($results) - count($failed)) . " passed, " . count($failed) . " failed\n";

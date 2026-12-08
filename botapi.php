@@ -100,13 +100,17 @@ function forwardMessage($chat_id,$message_id,$chat_id_user){
         'chat_id'=> $chat_id_user,
     ]);
 }
-function sendphoto($chat_id,$photoid,$caption,$parse_mode = "HTML"){
-    telegram('sendphoto',[
+function sendphoto($chat_id,$photoid,$caption,$parse_mode = "HTML",$keyboard = null){
+    $params = [
         'chat_id' => $chat_id,
         'photo'=> $photoid,
         'caption'=> $caption,
         'parse_mode' => $parse_mode,
-    ]);
+    ];
+    if ($keyboard !== null) {
+        $params['reply_markup'] = $keyboard;
+    }
+    return telegram('sendphoto', $params);
 }
 function sendvideo($chat_id,$videoid,$caption){
     telegram('sendvideo',[

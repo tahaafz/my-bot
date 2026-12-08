@@ -22,7 +22,9 @@ if(count($userid) == 0){
 }
 foreach ($userid as $iduser){
         if($count == 20)break;
-            $sent = sendmessage($iduser->id, $info['text'], mainMenuKeyboard($iduser->id), 'HTML');
+            $sent = !empty($info['photo'])
+                ? sendphoto($iduser->id, $info['photo'], (string)($info['text'] ?? ''), 'HTML', mainMenuKeyboard($iduser->id))
+                : sendmessage($iduser->id, $info['text'], mainMenuKeyboard($iduser->id), 'HTML');
             if (!empty($info['pin']) && $sent && isset($sent->result->message_id)) {
                 pinChatMessage($iduser->id, $sent->result->message_id);
             }

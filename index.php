@@ -774,33 +774,45 @@ function channelMemberStatus(string $userId, string $channel, bool $fresh = fals
     return $status;
 }
 
+const BROADCAST_PHOTO_HINT = "\n\n🖼 می‌توانید عکس همراه با کپشن هم بفرستید (کپشن حداکثر ۱,۰۲۴ کاراکتر).";
+
 // متن پیام همگانی در فایل نگه داشته می‌شود؛ ستون Processing_value برای متن طولانی جا ندارد
 function broadcastDraftPath(string $adminId): string
 {
     return __DIR__ . '/cron/draft_' . preg_replace('/\D/', '', $adminId) . '.json';
 }
 
-function broadcastSaveDraft(string $adminId, $text, bool $pin): bool
+// $photoId: اگر پیام همگانی عکس باشد، شناسه‌ی عکس؛ $text آن‌وقت کپشن عکس است (می‌تواند خالی باشد)
+function broadcastSaveDraft(string $adminId, $text, bool $pin, string $photoId = ''): bool
 {
     global $backadmin, $textbotlang;
     $text = (string)$text;
-    if (trim($text) === '') {
+    if ($photoId === '' && trim($text) === '') {
         sendmessage($adminId, $textbotlang['Admin']['ManageUser']['ErrorText'], $backadmin, 'HTML');
         return false;
     }
     $length = mb_strlen($text);
+    if ($photoId !== '' && $length > 1024) {
+        sendmessage($adminId, "❌ کپشن عکس " . number_format($length) . " کاراکتر است؛ تلگرام حداکثر ۱,۰۲۴ کاراکتر را برای کپشن عکس قبول می‌کند. کپشن را کوتاه‌تر کنید و دوباره بفرستید.", $backadmin, 'HTML');
+        return false;
+    }
     if ($length > 4096) {
         sendmessage($adminId, "❌ متن پیام " . number_format($length) . " کاراکتر است؛ تلگرام حداکثر ۴,۰۹۶ کاراکتر را در یک پیام قبول می‌کند. متن را کوتاه‌تر کنید و دوباره بفرستید.", $backadmin, 'HTML');
         return false;
     }
     // پیش‌نمایش؛ اگر تلگرام متن را قبول نکند (مثلاً علامت < یا > در متن) همین‌جا معلوم می‌شود
-    $preview = sendmessage($adminId, $text, null, 'HTML');
+    $preview = $photoId !== ''
+        ? sendphoto($adminId, $photoId, $text, 'HTML')
+        : sendmessage($adminId, $text, null, 'HTML');
     if (!is_object($preview) || empty($preview->ok)) {
         $reason = is_object($preview) ? (string)($preview->description ?? '') : '';
         sendmessage($adminId, "❌ تلگرام این متن را قبول نکرد و برای کاربران هم ارسال نمی‌شود." . ($reason !== '' ? "\n\nدلیل: " . htmlspecialchars($reason) : '') . "\n\nاگر در متن علامت &lt; یا &gt; یا &amp; هست، آن را حذف کنید.", $backadmin, 'HTML');
         return false;
     }
     $draft = ['text' => $text, 'id_admin' => $adminId];
+    if ($photoId !== '') {
+        $draft['photo'] = $photoId;
+    }
     if ($pin) {
         $draft['pin'] = true;
     }
@@ -2428,7 +2440,7 @@ if ($text == $datatextbot['text_account']) {
 
 
 
-if ($text == $datatextbot['buy10accounts']) {
+if ($text !== '' && $text == $datatextbot['buy10accounts']) {
     if($user['trusteduser'] > 0) {
     $paymentkeyboard = json_encode([
         'inline_keyboard' => [
@@ -4169,10 +4181,10 @@ function broadcastUsersFromQuery(string $sql): array
 if ($text == "📨 ارسال پیام") {
     sendmessage($from_id, $textbotlang['users']['selectoption'], $sendmessageuser, 'HTML');
 } elseif ($text == "✉️ ارسال همگانی") {
-    sendmessage($from_id, $textbotlang['Admin']['ManageUser']['GetText'], $backadmin, 'HTML');
+    sendmessage($from_id, $textbotlang['Admin']['ManageUser']['GetText'] . BROADCAST_PHOTO_HINT, $backadmin, 'HTML');
     step('getconfirmsendall', $from_id);
 }elseif($user['step'] == "getconfirmsendall"){
-    if (!broadcastSaveDraft((string)$from_id, $text, false)) {
+    if (!broadcastSaveDraft((string)$from_id, $photoid ? $caption : $text, false, (string)$photoid)) {
         return;
     }
     sendmessage($from_id,"در صورت تایید متن زیر را ارسال نمایید
@@ -4202,10 +4214,10 @@ if ($text == "📨 ارسال پیام") {
     deletemessage($from_id, $message_id);
     sendmessage($from_id, "📌 ارسال پیام لغو گردید.", null, 'HTML');
 } elseif ($text == "📌 ارسال همگانی با پین") {
-    sendmessage($from_id, $textbotlang['Admin']['ManageUser']['GetText'], $backadmin, 'HTML');
+    sendmessage($from_id, $textbotlang['Admin']['ManageUser']['GetText'] . BROADCAST_PHOTO_HINT, $backadmin, 'HTML');
     step('getconfirmsendallpin', $from_id);
 } elseif ($user['step'] == "getconfirmsendallpin") {
-    if (!broadcastSaveDraft((string)$from_id, $text, true)) {
+    if (!broadcastSaveDraft((string)$from_id, $photoid ? $caption : $text, true, (string)$photoid)) {
         return;
     }
     sendmessage($from_id, "در صورت تایید متن زیر را ارسال نمایید
@@ -4252,14 +4264,10 @@ if ($text == "📨 ارسال پیام") {
     $countText = number_format($queryResult['count']);
     sendmessage($from_id, "در این کوئری <b>{$countText}</b> کاربر وجود دارد.
 
-متن پیام همگانی را ارسال کنید.", $backadmin, 'HTML');
+متن پیام همگانی را ارسال کنید." . BROADCAST_PHOTO_HINT, $backadmin, 'HTML');
     step('broadcast_query_text', $from_id);
 } elseif ($user['step'] == "broadcast_query_text") {
-    if ($text === '' || $text === null) {
-        sendmessage($from_id, $textbotlang['Admin']['ManageUser']['ErrorText'], $backadmin, 'HTML');
-        return;
-    }
-    if (!broadcastSaveDraft((string)$from_id, $text, false)) {
+    if (!broadcastSaveDraft((string)$from_id, $photoid ? $caption : $text, false, (string)$photoid)) {
         return;
     }
     $previewFile = 'cron/broadcast_query_' . $from_id . '.json';
