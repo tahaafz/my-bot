@@ -1124,6 +1124,54 @@ scenario('44. Broadcast with a photo and caption: previewed, queued and sent to 
     q("UPDATE user SET step = 'home' WHERE id = '900'");
 });
 
+scenario('45. Panel token is reused between cron runs and renewed when the panel refuses it', function () {
+    global $W, $PANEL_STATE;
+    resetWorld();
+    foreach (glob("$W/env/.panel_token_*.json") ?: [] as $f) { @unlink($f); }
+    seedUser('1090', 0);
+    seedService('1090', '1090_tok1');
+    seedService('1090', '1090_tok2');
+    $tokenCalls = function () use ($PANEL_STATE): int {
+        return substr_count((string)@file_get_contents($PANEL_STATE . '.log'), 'POST /api/admin/token');
+    };
+    file_put_contents($PANEL_STATE . '.log', '');
+    runCron();
+    q("UPDATE invoice SET live_check_last_at = NULL, live_check_locked_at = NULL WHERE id_user = '1090'");
+    runCron();
+    check($tokenCalls() === 1, 'two cron runs log in to the panel once', $tokenCalls());
+    $cache = glob("$W/env/.panel_token_*.json") ?: [];
+    check(count($cache) === 1 && (fileperms($cache[0]) & 0777) === 0600, 'token cached in a private file next to config.php', $cache);
+
+    // the cached token stops working (panel secret changed / token expired): the cron gets a new one and carries on
+    file_put_contents($cache[0], json_encode(['token' => 'old-token', 'at' => time()]));
+    file_put_contents($PANEL_STATE . '.revoked', "old-token\n");
+    file_put_contents($PANEL_STATE . '.log', '');
+    q("UPDATE invoice SET live_check_last_at = NULL, live_check_locked_at = NULL, live_volume = NULL WHERE id_user = '1090'");
+    runCron();
+    $vols = array_column(invoices('1090'), 'live_volume');
+    check($tokenCalls() === 1 && !in_array(null, $vols, true), 'refused token: one new login, services still checked', [$tokenCalls(), $vols]);
+    check(json_decode(file_get_contents($cache[0]), true)['token'] === 'fake-token', 'new token saved');
+    @unlink($PANEL_STATE . '.revoked');
+});
+
+scenario('46. Test accounts already gone from the panel are dropped instead of being checked every 5 minutes', function () {
+    global $W, $PANEL_STATE;
+    resetWorld();
+    $pdo = $GLOBALS['pdo'];
+    $pdo->exec("DELETE FROM TestAccount");
+    q("INSERT INTO TestAccount (id_user, id_invoice, username, Service_location, time_sell) VALUES ('1091', 'ta1', '1091_gone', 'TestPanel', ?)", [time()]);
+    q("INSERT INTO TestAccount (id_user, id_invoice, username, Service_location, time_sell) VALUES ('1092', 'ta2', '1092_live', 'TestPanel', ?)", [time()]);
+    $state = panelState();
+    $state['1092_live'] = ['username' => '1092_live', 'expire' => time() + 86400, 'data_limit' => 1024 ** 3, 'used_traffic' => 0];
+    file_put_contents($PANEL_STATE, json_encode($state));
+    mark();
+    shell_exec('cd ' . escapeshellarg("$W/x/bot") . ' && php cron.php 2>&1');
+    $left = array_column(q("SELECT username FROM TestAccount ORDER BY username"), 'username');
+    check($left === ['1092_live'], 'missing test account removed, active one kept', $left);
+    check(!calls('1091') && isset(panelState()['1092_live']), 'no message sent, nothing deleted from the panel', calls('1091'));
+    $pdo->exec("DELETE FROM TestAccount");
+});
+
 // ---------------------------------------------------------------------------
 $failed = array_filter($results, fn($r) => !$r[1]);
 echo "\n" . (count($results) - count($failed)) . " passed, " . count($failed) . " failed\n";

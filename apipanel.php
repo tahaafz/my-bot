@@ -37,6 +37,48 @@ function token_panel($url_panel, $username_panel, $password_panel){
 }
 
 #-----------------------------#
+// توکن پنل یک‌بار گرفته و در فایل نگه داشته می‌شود تا هر اجرای کرون دوباره لاگین نکند
+// (هر لاگین در مرزبان یک بررسی رمز سنگین است). اگر پنل توکن را قبول نکرد، توکن تازه گرفته می‌شود.
+const PANEL_TOKEN_MAX_AGE = 6 * 3600;
+
+function panelTokenCacheFile(array $panel): string
+{
+    $dir = __DIR__ . '/../../env';
+    if (!is_dir($dir) || !is_writable($dir)) {
+        $dir = sys_get_temp_dir();
+    }
+    return $dir . '/.panel_token_' . md5(__DIR__ . '|' . $panel['url_panel'] . '|' . $panel['username_panel']) . '.json';
+}
+
+function panelAccessToken(array $panel, bool $refresh = false): ?string
+{
+    $file = panelTokenCacheFile($panel);
+    if (!$refresh && is_file($file)) {
+        $cached = json_decode((string)@file_get_contents($file), true);
+        if (!empty($cached['token']) && time() - (int)($cached['at'] ?? 0) < PANEL_TOKEN_MAX_AGE) {
+            return $cached['token'];
+        }
+    }
+    $token = token_panel($panel['url_panel'], $panel['username_panel'], $panel['password_panel']);
+    if (empty($token['access_token'])) {
+        return null;
+    }
+    $tmp = $file . '.' . getmypid() . '.tmp';
+    if (@file_put_contents($tmp, json_encode(['token' => $token['access_token'], 'at' => time()])) !== false) {
+        @chmod($tmp, 0600);
+        @rename($tmp, $file);
+    }
+    return $token['access_token'];
+}
+
+// پنل توکن را قبول نکرد (منقضی یا نامعتبر)
+function panelIsAuthError($response): bool
+{
+    $detail = is_array($response) ? ($response['detail'] ?? $response['msg'] ?? '') : '';
+    return is_string($detail) && in_array($detail, ['Could not validate credentials', 'Not authenticated'], true);
+}
+
+#-----------------------------#
 
 function getuser($usernameac,$location)
 {
@@ -211,10 +253,7 @@ function Modifyuser($location,$username,array $data)
 {
     global $panel_apikey;
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $location,"select");
-    $Check_token = token_panel($marzban_list_get['url_panel'], $marzban_list_get['username_panel'], $marzban_list_get['password_panel']);
-    if (isset($Check_token['access_token'])) {
-        $panel_apikey = $Check_token['access_token'];
-    }
+    $apiToken = panelAccessToken($marzban_list_get) ?? $panel_apikey;
     $url =  $marzban_list_get['url_panel'].'/api/user/'.$username;
     if (!empty($marzban_list_get['node_coefficients']) && !isset($data['node_coefficients'])) {
         $nc = json_decode($marzban_list_get['node_coefficients'], true);
@@ -223,6 +262,7 @@ function Modifyuser($location,$username,array $data)
         }
     }
     $payload = json_encode($data);
+    for ($attempt = 0; $attempt < 2; $attempt++) {
     $ch = curl_init();
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
@@ -232,13 +272,20 @@ function Modifyuser($location,$username,array $data)
     curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, PANEL_CONNECT_TIMEOUT);
     $headers = array();
     $headers[] = 'Accept: application/json';
-    $headers[] = 'Authorization: Bearer '.$panel_apikey;
+    $headers[] = 'Authorization: Bearer '.$apiToken;
     $headers[] = 'Content-Type: application/json';
     curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
     curl_setopt($ch, CURLOPT_CAINFO, "fullchain.cer");
     $result = panelCurlExec($ch);
     curl_close($ch);
     $data_useer = json_decode($result, true);
+    // توکن ذخیره‌شده دیگر معتبر نیست: یک توکن تازه و یک بار دیگر
+    if ($attempt === 0 && panelIsAuthError($data_useer) && ($fresh = panelAccessToken($marzban_list_get, true))) {
+        $apiToken = $fresh;
+        continue;
+    }
+    break;
+    }
     return $data_useer;
 }
 

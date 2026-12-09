@@ -15,6 +15,15 @@ if (file_exists($stateFile . '.down') && ($_SERVER['REQUEST_URI'] ?? '') !== '/a
     exit;
 }
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+// E2E_PANEL_STATE.revoked: tokens listed there (one per line) are refused with 401, like an expired Marzban token
+$revoked = file_exists($stateFile . '.revoked') ? array_filter(array_map('trim', file($stateFile . '.revoked'))) : [];
+$bearer = preg_replace('/^Bearer\s+/', '', $_SERVER['HTTP_AUTHORIZATION'] ?? '');
+if ($path !== '/api/admin/token' && $bearer !== '' && in_array($bearer, $revoked, true)) {
+    header('Content-Type: application/json');
+    http_response_code(401);
+    echo json_encode(['detail' => 'Could not validate credentials']);
+    exit;
+}
 $body = json_decode(file_get_contents('php://input'), true) ?: [];
 header('Content-Type: application/json');
 

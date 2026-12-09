@@ -167,18 +167,15 @@ foreach ($byPanel as $panelName => $invoices) {
 
     // ── دریافت توکن یک‌بار برای Marzban ─────────────────────────
     if ($panel['type'] === 'marzban') {
-        $token = token_panel(
-            $panel['url_panel'],
-            $panel['username_panel'],
-            $panel['password_panel']
-        );
-        if (!isset($token['access_token'])) {
+        $token = panelAccessToken($panel);
+        if ($token === null) {
             $ids = implode(',', array_map(fn($r) => $pdo->quote($r['id_invoice']), $invoices));
             $pdo->exec("UPDATE invoice SET live_check_locked_at = NULL, live_check_last_at = NOW() WHERE id_invoice IN ($ids)");
-            cron_log('token error', ['panel' => $panelName, 'response' => $token]);
+            cron_log('token error', ['panel' => $panelName]);
             continue;
         }
-        $GLOBALS['panel_apikey'] = $token['access_token'];
+        $GLOBALS['panel_apikey'] = $token;
+        $tokenRefreshed = false;
     }
 
     // ── پردازش هر سرویس این پنل ──────────────────────────────────
@@ -195,6 +192,15 @@ foreach ($byPanel as $panelName => $invoices) {
                 continue;
             }
             $ud = $ManagePanel->DataUser($panelName, $uname);
+            // توکن ذخیره‌شده دیگر معتبر نیست: یک بار توکن تازه
+            if ($panel['type'] === 'marzban' && !$tokenRefreshed && panelIsAuthError($ud)) {
+                $tokenRefreshed = true;
+                $fresh = panelAccessToken($panel, true);
+                if ($fresh !== null) {
+                    $GLOBALS['panel_apikey'] = $fresh;
+                    $ud = $ManagePanel->DataUser($panelName, $uname);
+                }
+            }
             reservationNotePanelResponse((string)$panelName, $ud);
 
             if (empty($ud['username'])) {

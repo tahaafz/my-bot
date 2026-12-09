@@ -14,6 +14,11 @@ foreach($rows as $row) {
         continue;
     }
     $get_username_Check = getuser($row['username'], $marzban_list_get['name_panel']);
+    // اکانت تست دیگر در پنل نیست (مثلاً دستی یا با پاکسازی حذف شده): ردیفش حذف می‌شود تا هر ۵ دقیقه دوباره از پنل پرسیده نشود
+    if (is_array($get_username_Check) && ($get_username_Check['detail'] ?? '') === 'User not found') {
+        deleteRow('TestAccount', 'username', $row['username']);
+        continue;
+    }
     if(isset($get_username_Check['status'])){
 
     if ($get_username_Check['status'] != "active" && isset($get_username_Check['status'])) {
