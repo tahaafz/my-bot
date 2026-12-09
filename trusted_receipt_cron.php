@@ -23,6 +23,9 @@ require_once __DIR__ . '/functions.php';
 require_once __DIR__ . '/jdf.php';
 
 const TRUSTED_RECEIPT_REMIND_AFTER_DAYS = 3;
+// یادآوری «این رسید را بررسی نکردی» و گزارش شبانه هر دو خاموش‌اند؛ برای روشن کردن true کنید
+const TRUSTED_RECEIPT_REMINDERS_ENABLED = false;
+const TRUSTED_RECEIPT_REPORT_ENABLED = false;
 const TRUSTED_RECEIPT_REPORT_SETTING = 'trusted_receipt_last_report';
 
 function trusted_receipt_cron_log(string $message, array $context = []): void
@@ -258,13 +261,13 @@ function main(array $argv): int
         return 1;
     }
 
-    if ($mode === 'remind' || $mode === 'auto') {
+    if (TRUSTED_RECEIPT_REMINDERS_ENABLED && ($mode === 'remind' || $mode === 'auto')) {
         $reminded = send_trusted_receipt_reminders($pdo);
         trusted_receipt_cron_log('Reminders processed.', ['sent' => $reminded]);
     }
 
     $shouldReport = $mode === 'report' || ($mode === 'auto' && (int)date('G') === 23);
-    if ($shouldReport) {
+    if (TRUSTED_RECEIPT_REPORT_ENABLED && $shouldReport) {
         send_trusted_receipt_daily_report($pdo, $mode === 'report');
     }
 
