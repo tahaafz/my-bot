@@ -1172,6 +1172,39 @@ scenario('46. Test accounts already gone from the panel are dropped instead of b
     $pdo->exec("DELETE FROM TestAccount");
 });
 
+scenario('47. ONE-TIME: test accounts for the 3 users whose test failed in the outage, once each', function () {
+    global $W, $PANEL_STATE;
+    $pdo = $GLOBALS['pdo'];
+    $pdo->exec("DELETE FROM TestAccount");
+    foreach (glob("$W/env/.oneshot_tests_done_*.json") ?: [] as $f) { @unlink($f); }
+    try { $pdo->exec("ALTER TABLE marzban_panel ADD COLUMN test_enabled VARCHAR(5) NOT NULL DEFAULT '0'"); } catch (Throwable $e) {}
+    q("UPDATE marzban_panel SET test_enabled = '1'");
+    q("UPDATE setting SET time_usertest = '24', val_usertest = '500'");
+    seedUser('970189536', 0, ['limit_usertest' => 1]);
+    seedUser('5885743128', 0, ['limit_usertest' => 1]);
+    // the third one already got a test account by retrying: left alone
+    seedUser('8280777272', 0, ['limit_usertest' => 0]);
+    q("INSERT INTO TestAccount (id_user, id_invoice, username, Service_location, time_sell) VALUES ('8280777272', 'ab12', '8280777272_ab12', 'TestPanel', '1405/09/19')");
+    $state = panelState();
+    $state['8280777272_ab12'] = ['username' => '8280777272_ab12', 'expire' => time() + 86400, 'data_limit' => 1024 ** 3, 'used_traffic' => 0];
+    file_put_contents($PANEL_STATE, json_encode($state));
+    mark();
+    $out = shell_exec('cd ' . escapeshellarg("$W/x/bot") . ' && php cron.php 2>&1');
+    $made = array_values(array_filter(array_keys(panelState()), fn($u) => str_starts_with($u, '970189536_') || str_starts_with($u, '5885743128_')));
+    check(count($made) === 2, 'two test accounts created in the panel', [$made, $out]);
+    $rows = q("SELECT id_user, username FROM TestAccount ORDER BY id_user");
+    check(count($rows) === 3, 'recorded in TestAccount', $rows);
+    check((int)user('970189536')['limit_usertest'] === 0 && (int)user('5885743128')['limit_usertest'] === 0, 'test limit used up like a normal test');
+    foreach (['970189536', '5885743128'] as $id) {
+        check(anyText(calls($id), 'اکانت تست شما ساخته شد') && anyText(calls($id), $id . '_'), "user $id got the account message", texts(calls($id)));
+    }
+    check(!calls('8280777272') && count(panelState()) === 3, 'user who already had a test account: nothing sent, nothing created', texts(calls('8280777272')));
+    mark();
+    shell_exec('cd ' . escapeshellarg("$W/x/bot") . ' && php cron.php 2>&1');
+    check(count(panelState()) === 3 && !calls('970189536'), 'next cron run does nothing again');
+    $pdo->exec("DELETE FROM TestAccount");
+});
+
 // ---------------------------------------------------------------------------
 $failed = array_filter($results, fn($r) => !$r[1]);
 echo "\n" . (count($results) - count($failed)) . " passed, " . count($failed) . " failed\n";
