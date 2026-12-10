@@ -48,8 +48,3 @@ foreach($rows as $row) {
 }
 #-------------[ Remove the test user if the user is inactive ]-------------#
 
-
-#-------------[ ONE-TIME: test accounts that failed during the 10 Dec outage (remove with oneshot_test_accounts.php) ]-------------#
-if (is_file(__DIR__ . '/oneshot_test_accounts.php')) {
-    require_once __DIR__ . '/oneshot_test_accounts.php';
-}
