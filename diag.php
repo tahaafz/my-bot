@@ -33,30 +33,6 @@ if ($action !== '') {
         case 'start':
             if ($_SERVER['REQUEST_METHOD'] !== 'POST') diagJson(['ok' => false, 'error' => 'method'], 405);
             diagJson(diagStart($tok, diagClientIp(), (string)($_SERVER['HTTP_USER_AGENT'] ?? '')));
-        case 'dl':
-            $n = max(1024, min(DIAG_DL_MAX, (int)($_GET['n'] ?? 1048576)));
-            @ini_set('zlib.output_compression', '0');
-            while (ob_get_level() > 0) ob_end_clean();
-            header('Content-Type: application/octet-stream');
-            header('Content-Encoding: identity');
-            header('Content-Length: ' . $n);
-            $chunk = random_bytes(65536);
-            for ($left = $n; $left > 0; $left -= 65536) {
-                echo $left >= 65536 ? $chunk : substr($chunk, 0, $left);
-                flush();
-                if (connection_aborted()) break;
-            }
-            exit;
-        case 'ul':
-            if ($_SERVER['REQUEST_METHOD'] !== 'POST') diagJson(['ok' => false, 'error' => 'method'], 405);
-            $in = fopen('php://input', 'rb');
-            $bytes = 0;
-            while (!feof($in) && $bytes <= DIAG_UL_MAX) {
-                $buf = fread($in, 65536);
-                if ($buf === false || $buf === '') break;
-                $bytes += strlen($buf);
-            }
-            diagJson(['ok' => true, 'bytes' => $bytes]);
         case 'report':
             if ($_SERVER['REQUEST_METHOD'] !== 'POST') diagJson(['ok' => false, 'error' => 'method'], 405);
             $in = json_decode((string)file_get_contents('php://input', false, null, 0, 65536), true);
@@ -95,7 +71,7 @@ h1{font-size:20px;margin:8px 0 4px}
 .row{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-top:1px solid var(--line);font-size:14px}
 .row:first-of-type{border-top:0}
 .row .k{min-width:0;overflow-wrap:anywhere}
-.row .v{white-space:nowrap;color:var(--muted)}
+.row .v{flex-shrink:0;color:var(--muted)}
 .ok{color:var(--ok)!important}.bad{color:var(--bad)!important}.warn{color:var(--warn)!important}
 .tag{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:0 5px;margin-inline-start:4px}
 .verdict{border-width:2px}
@@ -111,7 +87,7 @@ h1{font-size:20px;margin:8px 0 4px}
 <body>
 <main>
   <h1>🔍 عیب‌یابی اتصال</h1>
-  <p class="sub">حدود ۳۰ ثانیه صبر کنید و صفحه را نبندید. اگر VPN روشن است، اول خاموشش کنید.</p>
+  <p class="sub">تا پایان تست صبر کنید و صفحه را نبندید. اگر VPN روشن است، اول خاموشش کنید.</p>
 
   <div class="card" id="denied" <?= $allowed ? 'hidden' : '' ?>>
     <h2>⛔️ لینک نامعتبر است</h2>
@@ -128,7 +104,7 @@ h1{font-size:20px;margin:8px 0 4px}
     <div class="card hidden" id="svcCard"><h2>📦 سرویس‌های شما</h2><div id="svcs"></div></div>
     <div class="card hidden" id="netCard"><h2>📡 اینترنت شما</h2><div id="net"></div></div>
     <div class="card hidden" id="tgtCard"><h2>🖥 دسترسی به سرورها</h2><div id="tgts"></div>
-      <p class="small">مرورگر فقط می‌تواند درخواست وب بفرستد. سرورهای دامنه‌دار (CDN) دقیق تست می‌شوند؛ سرورهای Reality/TCP فقط «تخمینی» (آیا پورت می‌رسد یا نه)، نه خود اتصال VPN.</p>
+      <p class="small">پینگ، دانلود و آپلود از اینترنت شما تا مقصد HTTPS هر سرور اندازه‌گیری می‌شود. اتصال VLESS و اعتبار کانفیگ در مرورگر قابل بررسی نیست. مصرف تست تا ۷٫۵ مگابایت است.</p>
     </div>
     <a class="btn hidden" id="back" href="<?= htmlspecialchars($botLink) ?>">بازگشت به ربات</a>
   </div>
@@ -161,52 +137,137 @@ h1{font-size:20px;margin:8px 0 4px}
       return rs.some(function(r){ return r.outcome === 'resolved'; });
     });
   }
+  async function jsonRequest(action, options, timeout) {
+    var ctl = new AbortController(), timer = setTimeout(function(){ ctl.abort(); }, timeout);
+    try {
+      options.signal = ctl.signal;
+      var response = await fetch(API(action), options);
+      if (response.status >= 500) throw new Error('server');
+      return await response.json();
+    } finally { clearTimeout(timer); }
+  }
   function clock(){
     var best = null, i = 0;
     function one(){
       var t0 = Date.now();
-      return fetch(API('ping'), {cache:'no-store'}).then(function(r){ return r.json(); }).then(function(j){
+      return jsonRequest('ping', {cache:'no-store'}, 4000).then(function(j){
         var t1 = Date.now(), rtt = t1 - t0, skew = Math.round((t0 + t1) / 2 - j.t);
         if (!best || rtt < best.rtt) best = {rtt: rtt, skew: skew};
       }).catch(function(){});
     }
     return one().then(one).then(one).then(function(){ return best; });
   }
-  function readAll(resp){
-    var reader = resp.body && resp.body.getReader ? resp.body.getReader() : null, got = 0;
-    if (!reader) return resp.arrayBuffer().then(function(b){ return b.byteLength; });
-    function pump(){ return reader.read().then(function(x){ if (x.done) return got; got += x.value.length; return pump(); }); }
-    return pump().catch(function(){ return got; });
+  async function measure(url, bytes, upload) {
+    var ctl = new AbortController(), timer = setTimeout(function(){ ctl.abort(); }, 6000);
+    var opts = {signal:ctl.signal, cache:'no-store', credentials:'omit', redirect:'error'};
+    try {
+      if (upload) {
+        opts.method = 'POST';
+        opts.headers = {'Content-Type':'text/plain'};
+        opts.body = new Uint8Array(bytes);
+        for (var i = 0; i < bytes; i += 65536) crypto.getRandomValues(opts.body.subarray(i, i + 65536));
+      }
+      var t0 = now();
+      var response = await fetch(url, opts);
+      if (bytes && !upload) {
+        if (response.status !== 200 || (await response.arrayBuffer()).byteLength !== bytes) return 'invalid';
+      } else if (response.status !== 204) return 'invalid';
+      var ms = Math.max(1, now() - t0);
+      return Math.round(bytes ? bytes * 8 / ms : ms);
+    } catch (e) {
+      return ctl.signal.aborted ? 'timeout' : 'error';
+    } finally { clearTimeout(timer); }
   }
-  function download(){
-    var best = null;
-    function once(n){
-      var ctl = new AbortController(), t0 = now();
-      var timer = setTimeout(function(){ ctl.abort(); }, 7000);
-      return fetch(API('dl') + '&n=' + n, {cache:'no-store', signal: ctl.signal}).then(readAll).catch(function(){ return 0; })
-        .then(function(got){ clearTimeout(timer); var ms = now() - t0; if (got > 65536) { var k = Math.round(got * 8 / ms); if (!best || k > best) best = k; } return ms; });
+  async function pingNode(x) {
+    var r = {id:x.id, outcome:'skip'};
+    res.targets[x.id] = r;
+    if (!x.urls) return;
+    var el = $('tg' + x.id);
+    // Warm up DNS and TLS. A failed warm-up still gets a retry.
+    var first = await measure(x.urls.ping, 0);
+    var samples = [];
+    for (var i = 0; i < 3; i++) {
+      var ms = await measure(x.urls.ping, 0);
+      if (typeof ms === 'number') samples.push(ms);
+      if (i === 0 && !samples.length && typeof first !== 'number') break;
     }
-    return once(1048576).then(function(ms){ return ms < 2500 ? once(6291456) : null; }).then(function(){ return best; });
+    if (!samples.length) {
+      r.outcome = ms === 'timeout' ? 'timeout' : 'error';
+      el.className = 'v bad';
+      el.textContent = ms === 'timeout' ? 'پاسخ نداد' : 'خطای تست';
+      return;
+    }
+    r.outcome = 'resolved';
+    r.samples = samples.sort(function(a,b){ return a-b; });
+    var n = samples.length;
+    r.ping_ms = n === 2 ? Math.round((samples[0] + samples[1])/2) : samples[Math.floor(n/2)];
+    el.textContent = fa(r.ping_ms) + ' ms';
+    if (n < 3) el.textContent += ' · ' + fa(3-n) + ' ناموفق';
   }
-  function upload(){
-    var n = 1048576, buf = new Uint8Array(n);
-    for (var i = 0; i < n; i += 65536) crypto.getRandomValues(buf.subarray(i, Math.min(n, i + 65536)));
-    var ctl = new AbortController(), t0 = now();
-    var timer = setTimeout(function(){ ctl.abort(); }, 7000);
-    return fetch(API('ul'), {method:'POST', body: buf, headers:{'Content-Type':'application/octet-stream'}, signal: ctl.signal})
-      .then(function(r){ return r.json(); }).then(function(j){ return j.bytes > 0 ? Math.round(j.bytes * 8 / (now() - t0)) : null; })
-      .catch(function(){ return null; }).finally(function(){ clearTimeout(timer); });
+  async function speedTests(nodes) {
+    function speed(k) { return k ? fa((k / 1000).toFixed(2)) + ' Mbps' : 'نامشخص'; }
+    for (var x of nodes) {
+      var r = res.targets[x.id];
+      if (r.outcome !== 'resolved') continue;
+      var el = $('tg' + x.id);
+      stage('دانلود از ' + x.label, 55 + 35 * x.id / nodes.length);
+      var dl = await measure(x.urls.dl, 1048576);
+      r.dl_status = typeof dl === 'number' ? 'ok' : dl;
+      r.dl_kbps = typeof dl === 'number' ? dl : null;
+      el.innerHTML += '<br>⬇️ ' + speed(r.dl_kbps);
+      stage('آپلود به ' + x.label, 55 + 35 * (x.id + 0.5) / nodes.length);
+      var ul = await measure(x.urls.ul, 262144, true);
+      r.ul_status = typeof ul === 'number' ? 'ok' : ul;
+      r.ul_kbps = typeof ul === 'number' ? ul : null;
+      el.innerHTML += '<br>⬆️ ' + speed(r.ul_kbps);
+      el.className = 'v ' + (r.dl_kbps && r.ul_kbps ? 'ok' : 'warn');
+    }
   }
   function fail(msg){ stage(msg, 100); $('prog').style.background = 'var(--bad)'; show('back'); }
 
-  var res = {targets: []}, start;
+  var res = {targets: [], offline:false}, deadline;
+  window.addEventListener('offline', function(){
+    res.offline = true;
+    stage('شبکه قطع شد. برای ارسال نتیجه صفحه را باز نگه دارید.', progress);
+  });
+  async function submitReport(){
+    var delay = 2000;
+    do {
+      try {
+        var result = await jsonRequest('report', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({
+            clock_skew_ms: res.clock ? res.clock.skew : null, offline:res.offline,
+            inet_ir:res.inet_ir, inet_foreign:res.inet_foreign, targets:res.targets
+          })
+        }, 15000);
+        if (result.error === 'used') {
+          return {ok:false, received:true};
+        }
+        return result;
+      } catch (e) {
+        stage('گزارش هنوز تأیید نشده. صفحه را باز نگه دارید تا دوباره ارسال شود.', 94);
+        await new Promise(function(resolve){
+          var timer = setTimeout(done, delay);
+          function done(){
+            clearTimeout(timer);
+            window.removeEventListener('online', done);
+            resolve();
+          }
+          window.addEventListener('online', done);
+        });
+        delay = Math.min(delay * 2, 30000);
+      }
+    } while (now() < deadline);
+    return {ok:false};
+  }
   stage('دریافت وضعیت سرویس‌ها…', 5);
-  fetch(API('start'), {method:'POST', cache:'no-store'}).then(function(r){ return r.json(); }).then(function(j){
+  jsonRequest('start', {method:'POST', cache:'no-store'}, 60000).then(function(j){
+    deadline = now() + j.remaining_seconds * 1000;
     if (!j.ok) {
       var m = {used:'این لینک قبلاً استفاده شده؛ از ربات لینک جدید بگیرید.', rate:'تعداد تست‌ها زیاد است؛ یک ساعت دیگر دوباره امتحان کنید.', denied:'دسترسی ندارید؛ از ربات دوباره لینک بگیرید.'};
       return fail(m[j.error] || 'خطا در شروع تست؛ دوباره امتحان کنید.');
     }
-    start = j;
     var s = '';
     if (!j.services.length) s = row('سرویس فعالی پیدا نشد', '—');
     j.services.forEach(function(x){
@@ -218,7 +279,7 @@ h1{font-size:20px;margin:8px 0 4px}
     show('netCard');
     var t = '';
     j.targets.forEach(function(x){
-      t += '<div class="row"><span class="k">' + esc(x.label) + (x.kind === 'rough' ? '<span class="tag">تخمینی</span>' : '') + '</span><span class="v" id="tg' + x.id + '">' + (x.kind === 'skip' ? 'قابل تست نیست' : '⏳') + '</span></div>';
+      t += '<div class="row"><span class="k">' + esc(x.label) + '</span><span class="v" dir="ltr" id="tg' + x.id + '">' + (x.urls ? '⏳' : 'تنظیم نشده') + '</span></div>';
     });
     $('tgts').innerHTML = t || row('کانفیگی برای تست پیدا نشد', '—');
     show('tgtCard');
@@ -230,15 +291,7 @@ h1{font-size:20px;margin:8px 0 4px}
       anyOk(['https://www.aparat.com/favicon.ico', 'https://www.digikala.com/favicon.ico']).then(function(v){ res.inet_ir = v; }),
       anyOk(['https://www.google.com/favicon.ico', 'https://www.cloudflare.com/favicon.ico']).then(function(v){ res.inet_foreign = v; })
     ];
-    j.targets.forEach(function(x){
-      if (x.kind === 'skip') { res.targets.push({id: x.id, outcome: 'skip'}); return; }
-      jobs.push(probe(x.url, 5000).then(function(r){
-        res.targets.push({id: x.id, outcome: r.outcome, ms: r.ms});
-        var good = r.outcome === 'resolved' || (x.kind === 'rough' && r.outcome === 'error' && r.ms < <?= DIAG_ROUGH_REACH_MS ?>);
-        var el = $('tg' + x.id); el.className = 'v ' + (good ? 'ok' : 'bad');
-        el.textContent = good ? '✅ ' + fa(r.ms) + 'ms' : (r.outcome === 'timeout' ? '❌ پاسخ نداد' : '❌ خطا');
-      }));
-    });
+    j.targets.forEach(function(x){ jobs.push(pingNode(x)); });
     return Promise.all(jobs).then(function(){
       clearInterval(tick);
       var live = '';
@@ -246,22 +299,12 @@ h1{font-size:20px;margin:8px 0 4px}
       live += row('سایت‌های ایرانی', res.inet_ir ? 'باز ✅' : 'باز نشد ❌', res.inet_ir ? 'ok' : 'bad');
       live += row('سایت‌های خارجی', res.inet_foreign ? 'باز ✅' : 'باز نشد ❌', res.inet_foreign ? 'ok' : 'bad');
       $('netLive').innerHTML = live;
-      stage('تست سرعت دانلود…', 60);
-      return download();
-    }).then(function(d){
-      res.dl = d;
-      stage('تست سرعت آپلود…', 80);
-      return upload();
-    }).then(function(u){
-      res.ul = u;
-      var sp = row('سرعت دانلود', res.dl ? fa((res.dl / 1000).toFixed(1)) + ' مگابیت' : 'نامشخص') + row('سرعت آپلود', res.ul ? fa((res.ul / 1000).toFixed(1)) + ' مگابیت' : 'نامشخص');
-      $('netLive').innerHTML += sp;
+      return speedTests(j.targets);
+    }).then(function(){
       stage('ثبت نتیجه…', 92);
-      return fetch(API('report'), {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
-        clock_skew_ms: res.clock ? res.clock.skew : null, rtt_ms: res.clock ? res.clock.rtt : null,
-        inet_ir: res.inet_ir, inet_foreign: res.inet_foreign, targets: res.targets, dl_kbps: res.dl, ul_kbps: res.ul
-      })}).then(function(r){ return r.json(); });
+      return submitReport();
     }).then(function(r){
+      if (r.received) { stage('گزارش قبلاً دریافت شد. نتیجه را در ربات ببینید.', 100); show('back'); return; }
       if (!r.ok) return fail('ثبت نتیجه انجام نشد؛ از ربات لینک جدید بگیرید.');
       var v = r.verdict, good = v.code === 'all_ok';
       var h = '<h2>' + (good ? '✅ ' : '⚠️ ') + esc(v.title) + '</h2><ul>' + v.advice.map(function(a){ return '<li>' + esc(a) + '</li>'; }).join('') + '</ul>';

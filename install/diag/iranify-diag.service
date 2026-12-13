@@ -1,0 +1,29 @@
+[Unit]
+Description=Iranify isolated HTTPS diagnostic endpoint
+After=network.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/opt/iranify-diag/node
+EnvironmentFile=/etc/iranify-diag/node.env
+Environment=GOMAXPROCS=1 GOMEMLIMIT=32MiB
+LoadCredential=secret:/etc/iranify-diag/secret
+LoadCredential=cert:/etc/iranify-diag/fullchain.pem
+LoadCredential=key:/etc/iranify-diag/privkey.pem
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+Nice=10
+CPUQuota=15%
+MemoryMax=64M
+TasksMax=24
+LimitNOFILE=128
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

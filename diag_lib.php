@@ -7,15 +7,12 @@ const DIAG_STATS_BUTTON_TEXT = '📊 آمار عیب‌یابی';
 const DIAG_TOKEN_TTL = 1800;          // اعتبار لینک: ۳۰ دقیقه
 const DIAG_MAX_PER_HOUR = 6;          // سقف تست هر کاربر در ساعت (بار پنل)
 const DIAG_MAX_SERVICES = 5;
-const DIAG_MAX_TARGETS = 12;
-const DIAG_CLOCK_LIMIT_MS = 60000;    // VMess بیش از ~۱ تا ۲ دقیقه اختلاف ساعت را رد می‌کند
-const DIAG_ROUGH_REACH_MS = 2500;     // تست تخمینی: خطای سریع‌تر از این یعنی پورت در دسترس است
-const DIAG_SLOW_KBPS = 1000;
-const DIAG_DL_MAX = 8 * 1024 * 1024;
-const DIAG_UL_MAX = 4 * 1024 * 1024;
-
-// پورت‌هایی که مرورگرها اصلاً به آن‌ها درخواست نمی‌دهند (Fetch spec "bad ports")
-const DIAG_BROWSER_BAD_PORTS = [1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080];
+const DIAG_MAX_TARGETS = 6;
+const DIAG_HIGH_PING_MS = 350;
+const DIAG_PING_SPREAD_MS = 200;
+const DIAG_LOW_DL_KBPS = 2000;
+const DIAG_LOW_UL_KBPS = 500;
+const DIAG_CLOCK_LIMIT_MS = 60000;
 
 const DIAG_OPERATORS = [
     197207 => 'همراه اول', 44244 => 'ایرانسل', 58224 => 'مخابرات', 57218 => 'رایتل', 31549 => 'شاتل',
@@ -76,12 +73,11 @@ function diagIsAdmin($userId): bool
     return is_array($admin_ids) && in_array((string)$userId, array_map('strval', $admin_ids), true);
 }
 
-// ادمین‌ها همیشه؛ بقیه فقط اگر ادمین از پروفایلشان باز کرده باشد
+// برای همه، حتی ادمین، دسترسی باید از پروفایل همان کاربر فعال شود.
 function diagAllowed($userId): bool
 {
     $userId = (string)$userId;
     if ($userId === '' || $userId === '0') return false;
-    if (diagIsAdmin($userId)) return true;
     // یک کوئری در هر درخواست برای هر کاربر
     if (!array_key_exists($userId, $GLOBALS['diag_allowed_cache'] ??= [])) {
         $GLOBALS['diag_allowed_cache'][$userId] = diagUserEnabled($userId);
@@ -171,7 +167,7 @@ function diagLink($userId, string $service = ''): string
 function diagSendLink($chatId, string $service = ''): void
 {
     $text = "🔍 <b>عیب‌یابی اتصال</b>\n\n"
-        . "این تست حدود ۳۰ ثانیه طول می‌کشد و بررسی می‌کند چرا وصل نمی‌شوید: وضعیت سرویس، ساعت گوشی، اینترنت و دسترسی به سرورها.\n\n"
+        . "این تست تا ۷٫۵ مگابایت ترافیک مصرف می‌کند و این موارد را بررسی می‌کند: وضعیت سرویس، ساعت گوشی، اینترنت و دسترسی به سرورها.\n\n"
         . "1️⃣ اول <b>VPN را خاموش کنید</b> (تست باید با اینترنت خود اپراتور انجام شود).\n"
         . "2️⃣ دکمهٔ زیر را بزنید و تا پایان تست صفحه را نبندید.\n\n"
         . "🔒 این لینک مخصوص شماست و ۳۰ دقیقه اعتبار دارد؛ آن را برای کسی نفرستید.";
@@ -184,102 +180,47 @@ function diagSendLink($chatId, string $service = ''): void
 
 // ---------------------------------------------------------------- لینک کانفیگ‌ها → اهداف تست
 
-function diagParseLink(string $link): ?array
-{
-    $link = trim($link);
-    if (!preg_match('~^(vless|vmess|trojan|ss)://~i', $link, $m)) return null;
-    $proto = strtolower($m[1]);
-    $label = '';
-    $hashPos = strpos($link, '#');
-    if ($hashPos !== false) {
-        $label = rawurldecode(substr($link, $hashPos + 1));
-        $link = substr($link, 0, $hashPos);
-    }
-    if ($proto === 'vmess') {
-        $j = json_decode((string)base64_decode(substr($link, 8)), true);
-        if (!is_array($j) || empty($j['add'])) return null;
-        $tls = strtolower((string)($j['tls'] ?? ''));
-        return [
-            'proto' => 'vmess', 'address' => (string)$j['add'], 'port' => (int)($j['port'] ?? 0),
-            'sni' => (string)($j['sni'] ?? ''), 'host' => (string)($j['host'] ?? ''),
-            'net' => strtolower((string)($j['net'] ?? 'tcp')), 'security' => $tls === '' ? 'none' : $tls,
-            'label' => (string)($j['ps'] ?? $label),
-        ];
-    }
-    if ($proto === 'ss' && strpos($link, '@') === false) {
-        // ss://base64(method:pass@host:port)
-        $dec = (string)base64_decode(substr($link, 5));
-        $link = 'ss://' . $dec;
-    }
-    $u = parse_url($link);
-    if (!$u || empty($u['host'])) return null;
-    parse_str($u['query'] ?? '', $q);
-    return [
-        'proto' => $proto, 'address' => trim((string)$u['host'], '[]'), 'port' => (int)($u['port'] ?? 443),
-        'sni' => (string)($q['sni'] ?? $q['peer'] ?? ''), 'host' => (string)($q['host'] ?? ''),
-        'net' => strtolower((string)($q['type'] ?? 'tcp')),
-        'security' => strtolower((string)($q['security'] ?? ($proto === 'trojan' ? 'tls' : 'none'))),
-        'label' => $label,
-    ];
-}
-
 function diagIsIp(string $h): bool
 {
     return filter_var($h, FILTER_VALIDATE_IP) !== false;
-}
-
-function diagValidHost(string $h): bool
-{
-    return diagIsIp($h) || (bool)preg_match('/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/i', $h);
-}
-
-// هدف تست یک کانفیگ. kind=tls: دامنه با TLS (قابل اعتماد). kind=rough: Reality/TCP/IP (تخمینی).
-function diagTargetFromLink(array $p): ?array
-{
-    $port = (int)$p['port'];
-    if ($port < 1 || $port > 65535) return null;
-    $kind = 'rough';
-    $host = $p['address'];
-    if (in_array($p['security'], ['tls', 'xtls'], true)) {
-        foreach ([$p['sni'], $p['host'], $p['address']] as $cand) {
-            $cand = trim(explode(',', (string)$cand)[0]);
-            if ($cand !== '' && !diagIsIp($cand) && diagValidHost($cand)) {
-                $host = $cand;
-                $kind = 'tls';
-                break;
-            }
-        }
-    }
-    if (!diagValidHost($host)) return null;
-    $hostPart = strpos($host, ':') !== false ? '[' . $host . ']' : $host;
-    $untestable = in_array($port, DIAG_BROWSER_BAD_PORTS, true);
-    return [
-        'key' => $kind . '|' . strtolower($host) . '|' . $port,
-        'kind' => $untestable ? 'skip' : $kind,
-        'host' => $host, 'port' => $port,
-        'url' => 'https://' . $hostPart . ($port === 443 ? '' : ':' . $port) . '/',
-        'proto' => $p['proto'], 'net' => $p['net'], 'security' => $p['security'],
-        'label' => $p['label'] !== '' ? mb_substr($p['label'], 0, 60) : $p['proto'] . ' ' . $host,
-    ];
 }
 
 function diagTargetsFromLinks(array $links): array
 {
     $out = [];
     foreach ($links as $link) {
-        if (!is_string($link) || stripos(trim($link), 'http') === 0) continue;
-        $p = diagParseLink($link);
-        $t = $p ? diagTargetFromLink($p) : null;
-        if (!$t) continue;
-        if (isset($out[$t['key']])) {
-            if (mb_strpos($out[$t['key']]['label'], $t['label']) === false && mb_strlen($out[$t['key']]['label']) < 80) {
-                $out[$t['key']]['label'] .= '، ' . $t['label'];
-            }
-            continue;
-        }
-        $out[$t['key']] = $t;
+        if (!is_string($link)) continue;
+        $u = parse_url(trim($link));
+        if (strtolower($u['scheme'] ?? '') !== 'vless' || empty($u['user'])) continue;
+        parse_str($u['query'] ?? '', $q);
+        if (($q['security'] ?? '') !== 'tls' || ($q['type'] ?? 'tcp') !== 'tcp'
+            || !in_array($q['headerType'] ?? '', ['', 'none'], true)) continue;
+        $host = strtolower($u['host'] ?? '');
+        $port = $u['port'] ?? 443;
+        if (!$port || !filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) continue;
+        // A shared SNI does not imply a shared route.
+        $key = "$host:$port";
+        $label = trim(rawurldecode($u['fragment'] ?? ''));
+        $out[$key] ??= ['key' => $key, 'host' => $host, 'port' => $port,
+            'label' => $label === '' ? $host : mb_substr($label, 0, 60)];
     }
     return array_values($out);
+}
+
+// Only the operator's configured HTTPS origins can receive test traffic.
+function diagSpeedUrls(string $key, int $expires): ?array
+{
+    global $diag_speed_nodes, $diag_speed_secret;
+    $base = rtrim($diag_speed_nodes[$key] ?? '', '/');
+    if (empty($diag_speed_secret) || !preg_match('~^https://[a-z0-9.-]+(:[0-9]{1,5})?$~iD', $base)
+        || !filter_var($base, FILTER_VALIDATE_URL)) return null;
+    $urls = [];
+    foreach (['ping', 'dl', 'ul'] as $action) {
+        $uri = '/' . $action;
+        $sig = diagB64(md5($expires . $uri . ' ' . $diag_speed_secret, true));
+        $urls[$action] = "$base$uri?e=$expires&s=$sig";
+    }
+    return $urls;
 }
 
 // ---------------------------------------------------------------- سرویس‌ها
@@ -469,6 +410,7 @@ function diagStart(array $tok, string $ip, string $ua): array
     $targets = json_decode((string)$row['targets'], true) ?: [];
     return [
         'ok' => true,
+        'remaining_seconds' => max(0, $tok['exp'] - time()),
         'server_ms' => (int)round(microtime(true) * 1000),
         'operator' => $row['operator'],
         'vpn' => $row['vpn'] === null ? null : (bool)$row['vpn'],
@@ -476,27 +418,32 @@ function diagStart(array $tok, string $ip, string $ua): array
             'username' => $s['username'], 'state' => $s['state'], 'state_text' => DIAG_STATE_TEXT[$s['state']] ?? $s['state'],
             'expire' => $s['expire'], 'online' => $s['online_at'] !== null,
         ], $services),
-        // فقط آدرس/پورت و نام؛ UUID و کانفیگ کامل به مرورگر نمی‌رود
-        'targets' => array_map(fn($i, $t) => ['id' => $i, 'label' => $t['label'], 'kind' => $t['kind'], 'url' => $t['url'],
-            'host' => $t['host'], 'port' => $t['port']], array_keys($targets), $targets),
+        'targets' => array_map(fn($i, $t) => [
+            'id' => $i, 'label' => $t['label'], 'urls' => diagSpeedUrls($t['key'] ?? '', $tok['exp']),
+        ], array_keys($targets), $targets),
     ];
-}
-
-// نتیجهٔ مرورگر برای یک هدف → true (در دسترس) / false (بسته) / null (قابل تست نیست)
-function diagTargetOk(array $t, array $r): ?bool
-{
-    if ($t['kind'] === 'skip') return null;
-    $outcome = (string)($r['outcome'] ?? '');
-    $ms = (int)($r['ms'] ?? 0);
-    if ($outcome === 'resolved') return true;
-    if ($t['kind'] === 'rough' && $outcome === 'error' && $ms > 0 && $ms < DIAG_ROUGH_REACH_MS) return true;
-    if (in_array($outcome, ['error', 'timeout'], true)) return false;
-    return null;
 }
 
 function diagBool($v): ?bool
 {
     return $v === null ? null : (bool)$v;
+}
+
+// Compare repeated HTTPS timings after the initial TLS connection.
+function diagQuality(array $t): array
+{
+    $issues = [];
+    if (!empty($t['ping_failures']) || ($t['spread_ms'] ?? 0) >= DIAG_PING_SPREAD_MS
+        || in_array('error', [$t['dl_status'] ?? '', $t['ul_status'] ?? ''], true)) {
+        $issues['unstable'] = 'پاسخ ناپایدار یا وقفه در انتقال';
+    }
+    if ($t['ping_ms'] >= DIAG_HIGH_PING_MS) $issues['high_ping'] = 'پینگ بالا';
+    if (!empty($t['dl_kbps']) && $t['dl_kbps'] < DIAG_LOW_DL_KBPS) $issues['slow_dl'] = 'دانلود کند';
+    if (!empty($t['ul_kbps']) && $t['ul_kbps'] < DIAG_LOW_UL_KBPS) $issues['slow_ul'] = 'آپلود کند';
+    if (in_array('timeout', [$t['dl_status'] ?? '', $t['ul_status'] ?? ''], true)) {
+        $issues['timeout'] = 'انتقال در ۶ ثانیه تمام نشد';
+    }
+    return $issues;
 }
 
 // منطق نتیجه‌گیری؛ ورودی همان چیزی است که ذخیره می‌شود
@@ -514,13 +461,29 @@ function diagVerdict(array $c): array
     if (array_filter($services, fn($s) => $s['state'] === 'unknown')) {
         $notes[] = 'وضعیت بعضی سرویس‌ها از سرور دریافت نشد.';
     }
-    if (!empty($c['dl_kbps']) && $c['dl_kbps'] < DIAG_SLOW_KBPS) {
-        $notes[] = 'سرعت اینترنت شما پایین است (' . round($c['dl_kbps'] / 1000, 2) . ' مگابیت). اتصال ممکن است کند یا ناپایدار باشد.';
-    }
     $okT = array_values(array_filter($targets, fn($t) => ($t['ok'] ?? null) === true));
     $badT = array_values(array_filter($targets, fn($t) => ($t['ok'] ?? null) === false));
-    usort($okT, fn($a, $b) => ($a['kind'] === 'tls' ? 0 : 1) <=> ($b['kind'] === 'tls' ? 0 : 1) ?: ($a['ms'] ?? 99999) <=> ($b['ms'] ?? 99999));
-    $okLabels = implode('، ', array_slice(array_map(fn($t) => '«' . $t['label'] . '»', $okT), 0, 3));
+    usort($okT, fn($a, $b) => ($b['dl_kbps'] ?? 0) <=> ($a['dl_kbps'] ?? 0)
+        ?: ($a['ping_ms'] ?? 60000) <=> ($b['ping_ms'] ?? 60000));
+    $best = $okT[0]['dl_kbps'] ?? 0;
+    $counts = [];
+    $healthy = [];
+    if (!empty($c['offline'])) $notes[] = 'مرورگر هنگام تست قطع شبکه را گزارش کرد.';
+    foreach ($okT as $t) {
+        $issues = diagQuality($t);
+        foreach ($issues as $code => $text) $counts[$code] = ($counts[$code] ?? 0) + 1;
+        if ($issues) {
+            $notes[] = '«' . $t['label'] . '» — ' . implode('، ', $issues);
+        } elseif (empty($t['dl_kbps']) || empty($t['ul_kbps'])) {
+            $notes[] = 'تست سرعت «' . $t['label'] . '» کامل نشد.';
+        } else {
+            $healthy[] = '«' . $t['label'] . '»';
+        }
+        if (!empty($t['dl_kbps']) && $t['dl_kbps'] * 3 < $best) {
+            $notes[] = 'سرعت دانلود «' . $t['label'] . '» در این تست کمتر از یک‌سوم سریع‌ترین سرور بود.';
+        }
+    }
+    $okLabels = implode('، ', array_slice($healthy, 0, 3));
 
     $v = fn($code, $title, $advice) => ['code' => $code, 'title' => $title, 'advice' => $advice, 'notes' => $notes];
 
@@ -538,8 +501,11 @@ function diagVerdict(array $c): array
         $min = round(abs((int)$c['clock_skew_ms']) / 60000, 1);
         return $v('clock', 'ساعت گوشی شما ' . $min . ' دقیقه اختلاف دارد', [
             'در تنظیمات گوشی، «تاریخ و ساعت خودکار» و «منطقهٔ زمانی خودکار» را روشن کنید (یا ساعت را دقیق تنظیم کنید).',
-            'با ساعت نادرست بعضی کانفیگ‌ها (به‌خصوص VMess) اصلاً وصل نمی‌شوند.',
+            'اختلاف زیاد ساعت ممکن است اعتبارسنجی گواهی TLS را مختل کند.',
         ]);
+    }
+    if (!empty($c['offline'])) {
+        return $v('interrupted', 'ارتباط دستگاه هنگام تست قطع شد', ['پس از پایدار شدن شبکه دوباره تست کنید. اگر مشکل تکرار شد با وای‌فای یا سیم‌کارت دیگری مقایسه کنید.']);
     }
     $ir = $c['inet_ir'] ?? null;
     $foreign = $c['inet_foreign'] ?? null;
@@ -548,21 +514,48 @@ function diagVerdict(array $c): array
     }
     if ($foreign === false) {
         return $v('intl_down', 'اینترنت بین‌الملل روی ' . $op . ' اختلال دارد', array_values(array_filter([
-            'سایت‌های داخلی باز می‌شوند ولی خارجی‌ها نه؛ این مشکل از اپراتور است، نه سرویس شما.',
+            'سایت‌های داخلی باز شدند اما مقصدهای خارجی تست پاسخ ندادند.',
             $okLabels !== '' ? "کانفیگ‌هایی که الان جواب دادند: $okLabels — همین‌ها را امتحان کنید." : 'کمی بعد دوباره امتحان کنید یا اینترنت دیگری (مثلاً وای‌فای یا سیم‌کارت دیگر) را امتحان کنید.',
         ])));
     }
-    if ($badT && $okT) {
+    if (!$okT && !$badT) {
+        return $v('untested', 'تست سرورها انجام نشد', ['برای بررسی تنظیمات تست سرعت با پشتیبانی تماس بگیرید.']);
+    }
+    if ($counts) {
+        $measured = count($okT) + count($badT);
+        $titles = [
+            'unstable' => 'ارتباط با چند سرور ناپایدار بود',
+            'high_ping' => 'پینگ چند سرور بالاست',
+            'slow_dl' => 'سرعت دانلود از چند سرور پایین است',
+            'slow_ul' => 'سرعت آپلود به چند سرور پایین است',
+            'timeout' => 'سرعت پایین یا وقفه در انتقال روی چند مسیر',
+        ];
+        foreach ($titles as $code => $title) {
+            if ($measured >= 2 && ($counts[$code] ?? 0) * 2 > $measured) {
+                return $v($code, $title, [
+                    'این مشکل در بیشتر مسیرها دیده شد. دانلودهای دیگر را متوقف کنید و با اینترنت دیگری هم تست بگیرید.',
+                    $okLabels ? "مسیرهای بهتر در این تست: $okLabels" : 'اگر مشکل ادامه داشت نتیجه را با پشتیبانی بررسی کنید.',
+                ]);
+            }
+        }
+        return $v('route_quality', 'کیفیت بعضی مسیرها پایین است', [
+            $okLabels ? "این کانفیگ‌ها را امتحان کنید: $okLabels" : 'جزئیات هر مسیر را ببینید و با اینترنت دیگری دوباره تست کنید.',
+        ]);
+    }
+    if ($badT && $okLabels !== '') {
         return $v('use_config', 'بعضی سرورها روی ' . $op . ' در دسترس نیستند', [
             "روی $op از این کانفیگ استفاده کنید: $okLabels",
             'کانفیگ‌هایی که جواب ندادند: ' . implode('، ', array_slice(array_map(fn($t) => '«' . $t['label'] . '»', $badT), 0, 3)),
         ]);
     }
     if ($badT && !$okT) {
-        return $v('servers_blocked', 'سرورهای ما روی ' . $op . ' در دسترس نیستند', [
-            'اینترنت شما سالم است ولی هیچ‌کدام از سرورها جواب ندادند؛ گزارش برای پشتیبانی فرستاده شد.',
+        return $v('servers_blocked', 'مقصدهای تست روی ' . $op . ' در دسترس نیستند', [
+            'از مقصدهای تست پاسخی نگرفتیم. این نتیجه به‌تنهایی قطع بودن VLESS را نشان نمی‌دهد.',
             'تا رفع مشکل، اگر اینترنت دیگری (اپراتور دیگر یا وای‌فای) دارید آن را امتحان کنید.',
         ]);
+    }
+    if (count($okT) < count($targets) || array_filter($okT, fn($t) => empty($t['dl_kbps']) || empty($t['ul_kbps']))) {
+        return $v('partial', 'تست بعضی سرورها کامل نشد', ['نتایج هر سرور را جداگانه بررسی کنید.']);
     }
     if ($okSvcs && !array_filter($okSvcs, fn($s) => !empty($s['online_at']))) {
         return $v('never_connected', 'همه‌چیز سالم است؛ احتمالاً برنامه درست تنظیم نشده', [
@@ -597,9 +590,32 @@ function diagFinish(array $tok, array $in): array
     }
     foreach ($targets as $i => &$t) {
         $r = $results[$i] ?? [];
-        $t['outcome'] = in_array($r['outcome'] ?? '', ['resolved', 'error', 'timeout', 'skip'], true) ? $r['outcome'] : 'skip';
-        $t['ms'] = isset($r['ms']) ? max(0, min(60000, (int)$r['ms'])) : null;
-        $t['ok'] = diagTargetOk($t, $r);
+        $configured = diagSpeedUrls($t['key'] ?? '', $tok['exp']) !== null;
+        $t['outcome'] = $configured && in_array($r['outcome'] ?? '', ['resolved', 'error', 'timeout'], true)
+            ? $r['outcome'] : 'skip';
+        $t['ok'] = $t['outcome'] === 'skip' ? null : $t['outcome'] === 'resolved';
+        foreach (['ping_ms' => 60000, 'dl_kbps' => 10000000, 'ul_kbps' => 10000000] as $field => $max) {
+            $value = $r[$field] ?? null;
+            $t[$field] = $t['ok'] && is_int($value) && $value > 0 && $value <= $max ? $value : null;
+        }
+        if ($t['ok'] && is_array($r['samples'] ?? null)) {
+            $samples = array_filter(array_slice($r['samples'], 0, 3), fn($ms) => is_int($ms) && $ms > 0 && $ms <= 6000);
+            sort($samples);
+            $n = count($samples);
+            $t['ping_failures'] = 3 - $n;
+            $t['spread_ms'] = $n ? max($samples) - min($samples) : null;
+            $t['ping_ms'] = $n ? (int)round(($samples[intdiv($n - 1, 2)] + $samples[intdiv($n, 2)]) / 2) : null;
+            if (!$n) $t['ok'] = false;
+        }
+        foreach (['dl', 'ul'] as $dir) {
+            $status = $r[$dir . '_status'] ?? '';
+            $t[$dir . '_status'] = $t[$dir . '_kbps'] ? 'ok'
+                : (in_array($status, ['timeout', 'error', 'invalid'], true) ? $status : 'unknown');
+        }
+        if ($t['ok'] && !$t['ping_ms']) {
+            $t['ok'] = null;
+            $t['dl_kbps'] = $t['ul_kbps'] = null;
+        }
     }
     unset($t);
     $num = fn($k, $lo, $hi) => isset($in[$k]) && is_numeric($in[$k]) ? max($lo, min($hi, (int)$in[$k])) : null;
@@ -608,24 +624,23 @@ function diagFinish(array $tok, array $in): array
         'vpn' => $row['vpn'] === null ? null : (bool)$row['vpn'],
         'services' => $services,
         'targets' => $targets,
+        'offline' => ($in['offline'] ?? false) === true,
         'clock_skew_ms' => $num('clock_skew_ms', -86400000 * 400, 86400000 * 400),
         'inet_ir' => array_key_exists('inet_ir', $in) ? diagBool($in['inet_ir']) : null,
         'inet_foreign' => array_key_exists('inet_foreign', $in) ? diagBool($in['inet_foreign']) : null,
-        'dl_kbps' => $num('dl_kbps', 0, 10000000),
-        'ul_kbps' => $num('ul_kbps', 0, 10000000),
     ];
     // VPN نامشخص بود (ip-api جواب نداد) ولی سایت‌های ایرانی باز نشدند و خارجی باز شد: احتمالاً VPN روشن است
-    if ($ctx['vpn'] === null && $ctx['inet_ir'] === false && $ctx['inet_foreign'] === true) {
+    if (!$ctx['offline'] && $ctx['vpn'] === null && $ctx['inet_ir'] === false && $ctx['inet_foreign'] === true) {
         $ctx['vpn'] = true;
     }
     $verdict = diagVerdict($ctx);
-    $pdo->prepare("UPDATE diag_report SET clock_skew_ms = ?, inet_ir = ?, inet_foreign = ?, dl_kbps = ?, ul_kbps = ?, verdict = ?, targets = ?, vpn = ? WHERE nonce = ?")
+    $pdo->prepare("UPDATE diag_report SET clock_skew_ms = ?, inet_ir = ?, inet_foreign = ?, verdict = ?, targets = ?, vpn = ? WHERE nonce = ?")
         ->execute([$ctx['clock_skew_ms'], $ctx['inet_ir'] === null ? null : (int)$ctx['inet_ir'], $ctx['inet_foreign'] === null ? null : (int)$ctx['inet_foreign'],
-            $ctx['dl_kbps'], $ctx['ul_kbps'], $verdict['code'], json_encode($targets, JSON_UNESCAPED_UNICODE),
+            $verdict['code'], json_encode($targets, JSON_UNESCAPED_UNICODE),
             $ctx['vpn'] === null ? null : (int)$ctx['vpn'], $tok['nonce']]);
     $row = array_merge($row, ['clock_skew_ms' => $ctx['clock_skew_ms']]);
     diagNotify($row, $ctx, $verdict);
-    return ['ok' => true, 'verdict' => $verdict, 'targets' => array_map(fn($t) => ['label' => $t['label'], 'kind' => $t['kind'], 'ok' => $t['ok'], 'ms' => $t['ms']], $targets)];
+    return ['ok' => true, 'verdict' => $verdict, 'targets' => array_map(fn($t) => ['label' => $t['label'], 'ok' => $t['ok'], 'ping_ms' => $t['ping_ms'], 'dl_kbps' => $t['dl_kbps'], 'ul_kbps' => $t['ul_kbps']], $targets)];
 }
 
 // ---------------------------------------------------------------- گزارش‌ها
@@ -633,6 +648,13 @@ function diagFinish(array $tok, array $in): array
 function diagYesNo($v, string $yes = '✅', string $no = '❌'): string
 {
     return $v === null ? '❔' : ($v ? $yes : $no);
+}
+
+function diagMetrics(array $t): string
+{
+    $speed = fn($v) => $v ? round($v / 1000, 2) . 'Mbps' : '—';
+    return ($t['ping_ms'] ? round($t['ping_ms']) . 'ms' : '—')
+        . ' ⬇️ ' . $speed($t['dl_kbps']) . ' ⬆️ ' . $speed($t['ul_kbps']);
 }
 
 function diagAdminReport(array $row, array $ctx, array $verdict): string
@@ -643,10 +665,9 @@ function diagAdminReport(array $row, array $ctx, array $verdict): string
     $lines[] = '👤 کاربر: <code>' . $h($row['id_user']) . '</code>' . ($row['service'] ? ' | سرویس: <code>' . $h($row['service']) . '</code>' : '');
     $lines[] = '📡 اپراتور: ' . $h($row['operator'] ?: 'نامشخص') . ($row['asn'] ? ' (AS' . (int)$row['asn'] . ')' : '') . ' | ' . $h($row['country'] ?: '??') . ' | ' . $h($row['ip_masked']);
     $lines[] = '🛡 VPN روشن: ' . diagYesNo($ctx['vpn'], 'بله ⚠️', 'خیر');
+    if (!empty($ctx['offline'])) $lines[] = '⚠️ مرورگر قطع شبکه را گزارش کرد.';
     $lines[] = '🕒 اختلاف ساعت: ' . ($ctx['clock_skew_ms'] === null ? '❔' : round($ctx['clock_skew_ms'] / 1000) . ' ثانیه');
     $lines[] = '🌐 اینترنت ایران: ' . diagYesNo($ctx['inet_ir']) . ' | خارج: ' . diagYesNo($ctx['inet_foreign']);
-    $lines[] = '⚡️ سرعت (تا هاست ربات): ⬇️ ' . ($ctx['dl_kbps'] === null ? '❔' : round($ctx['dl_kbps'] / 1000, 2) . 'Mbps')
-        . ' ⬆️ ' . ($ctx['ul_kbps'] === null ? '❔' : round($ctx['ul_kbps'] / 1000, 2) . 'Mbps');
     $lines[] = '';
     $lines[] = '📦 <b>سرویس‌ها</b>';
     if (!$ctx['services']) $lines[] = '— سرویس فعالی ندارد';
@@ -655,13 +676,19 @@ function diagAdminReport(array $row, array $ctx, array $verdict): string
             . ' | آخرین اتصال: ' . $h($s['online_at'] ?: 'هرگز');
     }
     $lines[] = '';
-    $lines[] = '🖥 <b>سرورها</b> (تخمینی = Reality/TCP، فقط رسیدن به پورت)';
+    $lines[] = '🖥 <b>سرورها</b> (HTTPS)';
     if (!$ctx['targets']) $lines[] = '— هدفی برای تست نبود';
     foreach ($ctx['targets'] as $t) {
         $res = $t['ok'] === null ? '⚪️ قابل تست نیست' : ($t['ok'] ? '✅' : '❌');
         $detail = $t['outcome'] === 'timeout' ? 'timeout' : ($t['outcome'] === 'error' ? 'خطا' : '');
+        if ($t['ok']) {
+            $issues = diagQuality($t);
+            if ($issues) $res = '⚠️';
+            $detail = implode('، ', $issues);
+            if (isset($t['ping_failures'])) $detail .= ' | پینگ ناموفق ' . $t['ping_failures'] . '/3، تغییر ' . $t['spread_ms'] . 'ms';
+        }
         $lines[] = $res . ' ' . $h($t['label']) . ' — ' . $h($t['host']) . ':' . (int)$t['port']
-            . ($t['kind'] === 'rough' ? ' (تخمینی)' : '') . ($t['ms'] !== null ? ' ' . (int)$t['ms'] . 'ms' : '') . ($detail ? " $detail" : '');
+            . ($t['ok'] ? ' ' . diagMetrics($t) : '') . ($detail ? " $detail" : '');
     }
     $lines[] = '';
     $lines[] = '🧾 نتیجه: <b>' . $h($verdict['title']) . '</b> [' . $h($verdict['code']) . ']';
@@ -702,7 +729,11 @@ function diagStatsText(int $hours = 24): string
     $st = $pdo->prepare("SELECT operator, verdict, targets FROM diag_report WHERE created_at > ? AND finished_at IS NOT NULL");
     $st->execute([$since]);
     $rows = $st->fetchAll(PDO::FETCH_ASSOC);
-    if (!$rows) return "📊 <b>آمار عیب‌یابی ($hours ساعت اخیر)</b>\n\nهنوز تستی انجام نشده.";
+    // A missing report can also mean the visitor closed the page.
+    $st = $pdo->prepare("SELECT COUNT(*) FROM diag_report WHERE created_at > ? AND created_at < ? AND finished_at IS NULL");
+    $st->execute([$since, time() - 180]);
+    $pending = (int)$st->fetchColumn();
+    if (!$rows && !$pending) return "📊 <b>آمار عیب‌یابی ($hours ساعت اخیر)</b>\n\nهنوز تستی انجام نشده.";
     $byOp = [];
     $verdicts = [];
     $targets = [];
@@ -716,23 +747,31 @@ function diagStatsText(int $hours = 24): string
             $k = $t['host'] . ':' . $t['port'] . ' | ' . $op;
             $targets[$k] ??= ['ok' => 0, 'all' => 0];
             $targets[$k]['all']++;
-            if ($t['ok']) $targets[$k]['ok']++;
+            if (!$t['ok']) continue;
+            $targets[$k]['ok']++;
+            foreach (['ping_ms', 'dl_kbps', 'ul_kbps'] as $field) {
+                if (!empty($t[$field])) $targets[$k][$field][] = $t[$field];
+            }
         }
     }
     arsort($byOp);
     arsort($verdicts);
     uasort($targets, fn($a, $b) => ($b['all'] - $b['ok']) <=> ($a['all'] - $a['ok']));
     $h = fn($s) => htmlspecialchars((string)$s);
-    $out = ["📊 <b>آمار عیب‌یابی ($hours ساعت اخیر)</b>", '', 'تعداد تست: ' . count($rows), '', '📡 <b>اپراتورها</b>'];
+    $out = ["📊 <b>آمار عیب‌یابی ($hours ساعت اخیر)</b>", '', 'تعداد تست: ' . count($rows), 'بدون گزارش بعد از ۳ دقیقه (قطع ارتباط یا خروج): ' . $pending, '', '📡 <b>اپراتورها</b>'];
     foreach ($byOp as $op => $n) $out[] = '• ' . $h($op) . ": $n";
     $out[] = '';
     $out[] = '🧾 <b>نتیجه‌ها</b>';
     foreach ($verdicts as $code => $n) $out[] = '• ' . $h($code) . ": $n";
     $out[] = '';
-    $out[] = '🖥 <b>سرور × اپراتور</b> (ناموفق/کل)';
+    $out[] = '🖥 <b>سرور × اپراتور</b> (ناموفق/کل و میانگین)';
     foreach (array_slice($targets, 0, 25, true) as $k => $c) {
         $fail = $c['all'] - $c['ok'];
-        $out[] = ($fail > 0 ? '❌' : '✅') . ' ' . $h($k) . ": $fail/{$c['all']}";
+        $avg = [];
+        foreach (['ping_ms', 'dl_kbps', 'ul_kbps'] as $field) {
+            $avg[$field] = empty($c[$field]) ? null : array_sum($c[$field]) / count($c[$field]);
+        }
+        $out[] = ($fail > 0 ? '❌' : '✅') . ' ' . $h($k) . ": $fail/{$c['all']}" . ($c['ok'] ? ' ' . diagMetrics($avg) : '');
     }
     return mb_substr(implode("\n", $out), 0, 4000);
 }

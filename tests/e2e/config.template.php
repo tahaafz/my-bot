@@ -20,3 +20,12 @@ $receipt_admin_id = '902';
 // Connection troubleshooting page: links point at the local bot, ip-api is replaced by fake_panel.php
 $diag_base_url = dirname(getenv('E2E_BOT_URL') ?: 'http://127.0.0.1:18080/index.php');
 $diag_ipinfo_url = (getenv('E2E_PANEL_URL') ?: 'http://127.0.0.1:18082') . '/ipapi/{ip}';
+$diag_speed_secret = 'test-secret';
+$diag_speed_nodes = [
+    'cdn.example.com:443' => 'https://speed1.example.com:9443',
+    'node2.example.com:8443' => 'https://speed2.example.com:9443',
+    'node3.example.com:8443' => 'https://speed3.example.com:9443',
+    'node4.example.com:8443' => 'https://speed4.example.com:9443',
+    'node5.example.com:8443' => 'https://speed5.example.com:9443',
+    'node6.example.com:8443' => 'https://speed6.example.com:9443',
+];
