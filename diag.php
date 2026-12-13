@@ -87,7 +87,7 @@ h1{font-size:20px;margin:8px 0 4px}
 <body>
 <main>
   <h1>🔍 عیب‌یابی اتصال</h1>
-  <p class="sub">تا پایان تست صبر کنید و صفحه را نبندید. اگر VPN روشن است، اول خاموشش کنید.</p>
+  <p class="sub" id="intro">تا پایان تست صبر کنید و صفحه را نبندید. اگر VPN روشن است، اول خاموشش کنید.</p>
 
   <div class="card" id="denied" <?= $allowed ? 'hidden' : '' ?>>
     <h2>⛔️ لینک نامعتبر است</h2>
@@ -96,7 +96,12 @@ h1{font-size:20px;margin:8px 0 4px}
   </div>
 
   <div id="app" <?= $allowed ? '' : 'hidden' ?>>
-    <div class="card">
+    <div class="card hidden" id="vpnWarning" role="alert">
+      <h2>اول VPN یا پروکسی را خاموش کنید</h2>
+      <p>به نظر می‌رسد VPN یا پروکسی روشن است. برای تست با اینترنت خودتان، آن را خاموش کنید و بعد دکمهٔ زیر را بزنید.</p>
+      <a class="btn" href="">خاموش کردم، دوباره بررسی کن</a>
+    </div>
+    <div class="card" id="progressCard">
       <div id="stage">در حال آماده‌سازی…</div>
       <div class="bar"><i id="prog"></i></div>
     </div>
@@ -261,8 +266,14 @@ h1{font-size:20px;margin:8px 0 4px}
     } while (now() < deadline);
     return {ok:false};
   }
-  stage('دریافت وضعیت سرویس‌ها…', 5);
+  stage('بررسی اتصال و وضعیت VPN…', 5);
   jsonRequest('start', {method:'POST', cache:'no-store'}, 60000).then(function(j){
+    if (j.error === 'vpn_on' || j.vpn === true) {
+      $('intro').classList.add('hidden');
+      $('progressCard').classList.add('hidden');
+      show('vpnWarning');
+      return;
+    }
     deadline = now() + j.remaining_seconds * 1000;
     if (!j.ok) {
       var m = {used:'این لینک قبلاً استفاده شده؛ از ربات لینک جدید بگیرید.', rate:'تعداد تست‌ها زیاد است؛ یک ساعت دیگر دوباره امتحان کنید.', denied:'دسترسی ندارید؛ از ربات دوباره لینک بگیرید.'};
@@ -274,7 +285,7 @@ h1{font-size:20px;margin:8px 0 4px}
       s += row(esc(x.username), esc(x.state_text) + (x.state === 'ok' && !x.online ? ' · هرگز وصل نشده' : ''), x.state === 'ok' ? 'ok' : (x.state === 'unknown' ? 'warn' : 'bad'));
     });
     $('svcs').innerHTML = s; show('svcCard');
-    $('net').innerHTML = row('اپراتور', esc(j.operator || 'نامشخص')) + row('VPN', j.vpn === true ? 'روشن است ⚠️' : (j.vpn === false ? 'خاموش ✅' : 'نامشخص'), j.vpn === true ? 'bad' : (j.vpn === false ? 'ok' : ''))
+    $('net').innerHTML = row('اپراتور', esc(j.operator || 'نامشخص')) + row('VPN', j.vpn === false ? 'شناسایی نشد' : 'نامشخص', j.vpn === false ? 'ok' : '')
       + '<div id="netLive"></div>';
     show('netCard');
     var t = '';

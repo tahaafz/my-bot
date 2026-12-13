@@ -372,7 +372,9 @@ function diagIpInfo(string $ip): array
 // null = نامشخص
 function diagVpnFromInfo(array $info): ?bool
 {
-    if (!$info['ok'] || !$info['country']) return null;
+    if (!$info['ok']) return null;
+    if (!empty($info['proxy'])) return true;
+    if (!$info['country']) return null;
     return $info['country'] !== 'IR';
 }
 
@@ -394,9 +396,15 @@ function diagStart(array $tok, string $ip, string $ua): array
         if (!diagIsAdmin($tok['uid']) && (int)$st->fetchColumn() >= DIAG_MAX_PER_HOUR) {
             return ['ok' => false, 'error' => 'rate'];
         }
+    }
+    // Check the current connection on every start, including a reload of an unfinished test.
+    $info = diagIpInfo($ip);
+    $vpn = diagVpnFromInfo($info);
+    if ($vpn === true) {
+        return ['ok' => false, 'error' => 'vpn_on'];
+    }
+    if (!$row) {
         [$services, $targets] = diagCollectServices($tok['uid'], $tok['service']);
-        $info = diagIpInfo($ip);
-        $vpn = diagVpnFromInfo($info);
         $pdo->prepare("INSERT IGNORE INTO diag_report (nonce, id_user, service, created_at, ip_masked, asn, operator, country, vpn, services, targets, ua)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
             ->execute([$tok['nonce'], $tok['uid'], $tok['service'] ?: null, time(), diagMaskIp($ip), $info['asn'],

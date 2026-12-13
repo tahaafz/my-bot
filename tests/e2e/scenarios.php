@@ -1349,8 +1349,16 @@ scenario('49. Start: service status, operator and test targets without secrets',
     check(!preg_match('/11111111|22222222|secretpass/', $raw), 'no UUID or password reaches the browser');
     [, $again] = diagApi($tok, 'start');
     check(count(q("SELECT id FROM diag_report WHERE id_user = '1103'")) === 1 && count($again['targets']) === 6, 'reloading the page reuses the same test', $again);
-    [, $foreign] = diagApi(diagMakeToken('1103'), 'start', null, '185.10.10.10');
-    check(($foreign['vpn'] ?? null) === true, 'foreign IP → VPN on', $foreign['vpn'] ?? null);
+    $retry = diagMakeToken('1103');
+    foreach (['185.10.10.10', '37.10.10.10'] as $ip) {
+        [, $blocked] = diagApi($retry, 'start', null, $ip);
+        check($blocked === ['ok' => false, 'error' => 'vpn_on'], "VPN warning before targets for $ip", $blocked);
+    }
+    check(!one('SELECT id FROM diag_report WHERE nonce = ?', [diagVerifyToken($retry)['nonce']]), 'VPN warning consumes no test quota');
+    [, $after] = diagApi($retry, 'start');
+    check($after['ok'] && $after['vpn'] === false && count($after['targets']) === 6, 'same token works after VPN is turned off');
+    [, $reload] = diagApi($retry, 'start', null, '185.10.10.10');
+    check($reload['error'] === 'vpn_on', 'reload checks current IP');
 });
 
 scenario('50. Report: verdicts, stored row, admin report, one report per link', function () {
@@ -1372,7 +1380,7 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
 
     $cases = [
         'clock' => [array_merge(DIAG_HEALTHY, ['clock_skew_ms' => -300000, 'targets' => allTargets('resolved')]), '5.1.2.3'],
-        'vpn_on' => [DIAG_HEALTHY + ['targets' => allTargets('resolved')], '185.10.10.10'],
+        'vpn_on' => [['inet_ir' => false, 'inet_foreign' => true, 'targets' => allTargets('resolved')], '8.8.8.8'],
         'no_internet' => [['inet_ir' => false, 'inet_foreign' => false, 'clock_skew_ms' => 0, 'targets' => allTargets('timeout', 5000)], '5.1.2.3'],
         'intl_down' => [['inet_ir' => true, 'inet_foreign' => false, 'clock_skew_ms' => 0, 'targets' => allTargets('timeout', 5000)], '2.1.2.3'],
         'servers_blocked' => [DIAG_HEALTHY + ['targets' => allTargets('timeout', 5000)], '5.1.2.3'],

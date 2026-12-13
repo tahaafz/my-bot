@@ -42,4 +42,22 @@ global.fetch = async (url, opts) => {
   if (url.endsWith('/ul')) assert.equal(opts.body.length, 262144);
   return new Response(null,{status:204});
 };
-require('node:vm').runInThisContext(src);
+const vm = require('node:vm');
+const calls = [];
+let warning = false;
+vm.runInNewContext(src, {
+  window, performance, AbortController, setTimeout, clearTimeout,
+  document: {getElementById(id) {
+    return {style:{}, classList:{add(){}, remove(){ if (id === 'vpnWarning') warning = true; }}};
+  }},
+  fetch: async url => {
+    calls.push(url);
+    return Response.json({ok:false, error:'vpn_on'});
+  }
+});
+setImmediate(() => {
+  assert.equal(warning, true);
+  assert.deepEqual(calls, ['diag.php?a=start&t=test']);
+  console.log('VPN stops the test before any probes');
+  vm.runInThisContext(src);
+});

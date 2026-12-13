@@ -9,6 +9,7 @@ if (preg_match('~^/ipapi/([^/?]+)~', $_SERVER['REQUEST_URI'] ?? '', $ipm)) {
     $map = [
         '5.' => ['countryCode' => 'IR', 'isp' => 'Mobile Communication Company of Iran PLC', 'as' => 'AS197207 Mobile Communication Company of Iran PLC'],
         '2.' => ['countryCode' => 'IR', 'isp' => 'Iran Cell Service and Communication Company', 'as' => 'AS44244 Iran Cell Service and Communication Company'],
+        '37.' => ['countryCode' => 'IR', 'proxy' => true],
         '185.' => ['countryCode' => 'DE', 'isp' => 'Hetzner Online GmbH', 'as' => 'AS24940 Hetzner Online GmbH', 'hosting' => true],
     ];
     foreach ($map as $prefix => $d) {
