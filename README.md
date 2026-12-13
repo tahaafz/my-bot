@@ -91,3 +91,17 @@ If Mirza Panel has been helpful to you and you would like to support its develop
 - TON Network: `EQA0KjWeODV8CDloEp_d3fBJ71xHMVv77ydQWjVr-fAtZSqw`
 
 Thank you for your support!
+
+# Connection troubleshooting
+
+Troubleshooting is off by default for everyone, including admins. Only an admin can enable «عیب‌یابی اتصال» from the recipient’s profile. Existing grants in `diag_access` persist across deployments. The main menu checks up to five services. The service button checks only the selected subscription. Each signed link lasts 30 minutes and accepts one completed report. Non-admin users can start six tests per hour.
+
+The page checks panel status, clock skew, IP-based operator and country, and access to domestic and international sites. A foreign IP is only a VPN heuristic. The default IP lookup sends the visitor IP to ip-api over HTTP. Configure `$diag_ipinfo_url` with an appropriate HTTPS provider using the same response format and `{ip}` placeholder. Set `$diag_base_url` to the public bot directory.
+
+Only VLESS TCP/TLS links are considered. The browser probes up to six unique address/port pairs via configured HTTPS endpoints. Shared SNI and Host values do not merge routes. The browser receives signed URLs and labels, without VLESS credentials. The results describe the HTTPS path from that device, with one warm-up followed by three HTTPS latency samples per reachable node. They do not verify VLESS authentication or the Xray listener. Downloads and uploads run sequentially after parallel pings, with a six-second timeout per request. Incomplete transfers show as unknown. Each full test transfers up to 7.5 MiB of test payload plus overhead.
+
+The median latency threshold is 350 ms. A failed sample or a spread of at least 200 ms flags instability. Download below 2 Mbps and upload below 0.5 Mbps trigger warnings. A transfer timeout is reported separately. These are heuristics. A strict majority of at least two measured routes triggers a shared warning. A full run uses six requests per node. The page retries failed report delivery while open until the link expires. The admin summary counts reports missing after three minutes separately because the visitor may have closed the page. Run `node tests/e2e/diag-client.cjs` to simulate temporary disconnection.
+
+The bot creates `diag_access`, `diag_report` and `diag_ipinfo` on demand. Per-node measurements are stored in the existing `targets` JSON field. Admin reports include individual results and 24-hour operator statistics. Client-submitted results are advisory.
+
+See [node setup](install/diag/README.md). Run `bash tests/e2e/run.sh` for the bot and `bash tests/e2e/diag-node.sh` for a local TLS integration test with nginx, secure_link, OpenSSL, curl and PHP.

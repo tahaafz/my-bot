@@ -1,0 +1,42 @@
+# Include once inside nginx's http block. Replace all three placeholders.
+limit_req_zone $binary_remote_addr zone=diag_speed:1m rate=4r/s;
+
+# Buffer the entire upload before acknowledging it.
+server {
+    listen 127.0.0.1:19091;
+    client_max_body_size 256k;
+    access_log off;
+    location = /ul { return 204; }
+    location / { return 404; }
+}
+
+server {
+    listen 9443 ssl;
+    server_name NODE_DOMAIN;
+    ssl_certificate /etc/letsencrypt/live/NODE_DOMAIN/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/NODE_DOMAIN/privkey.pem;
+    access_log off;
+    gzip off;
+    add_header Access-Control-Allow-Origin "BOT_ORIGIN" always;
+    add_header Cache-Control "no-store" always;
+    limit_req zone=diag_speed burst=12 nodelay;
+    secure_link $arg_s,$arg_e;
+    secure_link_md5 "$secure_link_expires$uri SPEED_SECRET";
+    if ($secure_link = "") { return 403; }
+    if ($secure_link = "0") { return 410; }
+
+    location = /ping { return 204; }
+    location = /dl {
+        alias /var/www/diag/1m.bin;
+        default_type application/octet-stream;
+        max_ranges 0;
+    }
+    location = /ul {
+        if ($request_method != POST) { return 405; }
+        client_max_body_size 256k;
+        client_body_buffer_size 256k;
+        proxy_request_buffering on;
+        proxy_pass http://127.0.0.1:19091;
+    }
+    location / { return 404; }
+}

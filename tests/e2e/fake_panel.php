@@ -2,6 +2,21 @@
 if (PHP_SAPI !== 'cli-server' || !getenv('E2E_PANEL_STATE')) { http_response_code(404); exit; }
 // Fake Marzban panel. State lives in E2E_PANEL_STATE (JSON); a file E2E_PANEL_STATE.fail makes every write fail.
 $stateFile = getenv('E2E_PANEL_STATE');
+// Fake ip-api.com for the connection-troubleshooting page: /ipapi/{ip}
+if (preg_match('~^/ipapi/([^/?]+)~', $_SERVER['REQUEST_URI'] ?? '', $ipm)) {
+    header('Content-Type: application/json');
+    $ip = urldecode($ipm[1]);
+    $map = [
+        '5.' => ['countryCode' => 'IR', 'isp' => 'Mobile Communication Company of Iran PLC', 'as' => 'AS197207 Mobile Communication Company of Iran PLC'],
+        '2.' => ['countryCode' => 'IR', 'isp' => 'Iran Cell Service and Communication Company', 'as' => 'AS44244 Iran Cell Service and Communication Company'],
+        '185.' => ['countryCode' => 'DE', 'isp' => 'Hetzner Online GmbH', 'as' => 'AS24940 Hetzner Online GmbH', 'hosting' => true],
+    ];
+    foreach ($map as $prefix => $d) {
+        if (str_starts_with($ip, $prefix)) { echo json_encode(['status' => 'success'] + $d); exit; }
+    }
+    echo json_encode(['status' => 'fail', 'message' => 'reserved range']);
+    exit;
+}
 $fail = file_exists($stateFile . '.fail');
 $fp = fopen($stateFile . '.lock', 'c');
 flock($fp, LOCK_EX);

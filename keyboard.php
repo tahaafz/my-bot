@@ -49,6 +49,9 @@ $keyboard = [
     ],
     'resize_keyboard' => true
 ];
+if (diagAllowed($from_id)) {
+    $keyboard['keyboard'][] = [['text' => DIAG_BUTTON_TEXT]];
+}
 if(in_array($from_id,$admin_ids)){
 $keyboard['keyboard'][] = [
         ['text' => "ادمین"],
@@ -71,7 +74,7 @@ $keyboardadmin = json_encode([
         [['text' => "🏬 بخش فروشگاه"],['text' => "💵 مالی"]],
         [['text' => "👨‍🔧 بخش ادمین"], ['text' => "📝 تنظیم متن ربات"]],
         [['text' => "👤 خدمات کاربر"],['text' => "📨 ارسال پیام"]],
-        [['text' => "🔗 ساخت لینک ورود"]],
+        [['text' => "🔗 ساخت لینک ورود"], ['text' => DIAG_STATS_BUTTON_TEXT]],
         [['text' => "👥 تنظیمات زیر مجموعه گیری"]],
         [['text' => "📚 بخش آموزش "], ['text' => "⚙️ تنظیمات"]],
         [['text' => "🏠 بازگشت به منوی اصلی"]]
