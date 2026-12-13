@@ -167,7 +167,7 @@ function diagLink($userId, string $service = ''): string
 function diagSendLink($chatId, string $service = ''): void
 {
     $text = "🔍 <b>عیب‌یابی اتصال</b>\n\n"
-        . "این تست تا ۷٫۵ مگابایت ترافیک مصرف می‌کند و این موارد را بررسی می‌کند: وضعیت سرویس، ساعت گوشی، اینترنت و دسترسی به سرورها.\n\n"
+        . "تست کامل شش سرور حدود ۲۵٫۵ مگابایت ترافیک مصرف می‌کند و این موارد را بررسی می‌کند: وضعیت سرویس، ساعت گوشی، اینترنت و دسترسی به سرورها.\n\n"
         . "1️⃣ اول <b>VPN را خاموش کنید</b> (تست باید با اینترنت خود اپراتور انجام شود).\n"
         . "2️⃣ دکمهٔ زیر را بزنید و تا پایان تست صفحه را نبندید.\n\n"
         . "🔒 این لینک مخصوص شماست و ۳۰ دقیقه اعتبار دارد؛ آن را برای کسی نفرستید.";
@@ -458,10 +458,61 @@ function diagQuality(array $t): array
     if ($t['ping_ms'] >= DIAG_HIGH_PING_MS) $issues['high_ping'] = 'پینگ بالا';
     if (!empty($t['dl_kbps']) && $t['dl_kbps'] < DIAG_LOW_DL_KBPS) $issues['slow_dl'] = 'دانلود کند';
     if (!empty($t['ul_kbps']) && $t['ul_kbps'] < DIAG_LOW_UL_KBPS) $issues['slow_ul'] = 'آپلود کند';
-    if (in_array('timeout', [$t['dl_status'] ?? '', $t['ul_status'] ?? ''], true)) {
-        $issues['timeout'] = 'انتقال در ۶ ثانیه تمام نشد';
+    foreach (['dl' => 'دانلود', 'ul' => 'آپلود'] as $dir => $name) {
+        $status = $t[$dir . '_status'] ?? '';
+        if ($status === 'timeout') $issues[$dir . '_timeout'] = "$name یک فایل در ۶ ثانیه تمام نشد";
+        if ($status === 'invalid') $issues[$dir . '_invalid'] = "پاسخ نامعتبر سرور هنگام $name";
+        if ($status === 'error') $issues[$dir . '_error'] = "خطای ارتباط هنگام $name";
     }
     return $issues;
+}
+
+function diagFaNumber($value): string
+{
+    return strtr((string)$value, [
+        '0'=>'۰','1'=>'۱','2'=>'۲','3'=>'۳','4'=>'۴','5'=>'۵','6'=>'۶','7'=>'۷','8'=>'۸','9'=>'۹','.'=>'٫',
+    ]);
+}
+
+// A missed deadline is evidence of a stalled transfer, never a measured zero.
+function diagTransferSummary(array $routes, array $counts, int $total): ?array
+{
+    $affected = [];
+    $details = [];
+    $timedOnly = true;
+    foreach (['ul' => 'آپلود', 'dl' => 'دانلود'] as $dir => $label) {
+        $slow = $counts['slow_' . $dir] ?? 0;
+        $timeouts = $counts[$dir . '_timeout'] ?? 0;
+        if ($total < 2 || ($slow + $timeouts) * 2 <= $total) continue;
+        $affected[$dir] = $label;
+        if ($timeouts) {
+            $details[] = "$label در " . diagFaNumber($timeouts) . ' مسیر از ' . diagFaNumber($total) . ' مسیر به مهلت ۶ ثانیه‌ای هر فایل رسید و کامل نشد.';
+        }
+        if ($slow) {
+            $timedOnly = false;
+            $values = array_filter(array_column($routes, $dir . '_kbps'));
+            $range = diagFaNumber(round(min($values) / 1000, 3));
+            if (max($values) !== min($values)) $range .= ' تا ' . diagFaNumber(round(max($values) / 1000, 3));
+            $details[] = "$label در " . diagFaNumber($slow) . " مسیر کند بود. سرعت ثبت‌شده در تست‌های کامل $range مگابیت‌برثانیه بود.";
+        }
+    }
+    if (!$affected) return null;
+    $both = count($affected) === 2;
+    $upload = isset($affected['ul']);
+    $label = implode(' و ', $affected);
+    $title = $timedOnly ? "$label در بیشتر مسیرها کامل نشد" : "$label اینترنت شما در این تست ضعیف بود";
+    $code = $both ? 'slow_both' : ($timedOnly ? 'timeout' : 'slow_' . array_key_first($affected));
+    if (!$both) {
+        $other = $upload ? 'dl_kbps' : 'ul_kbps';
+        $complete = count(array_filter(array_column($routes, $other)));
+        if ($complete * 2 > $total) {
+            $details[] = ($upload ? 'دانلود' : 'آپلود') . ' در ' . diagFaNumber($complete) . ' مسیر کامل شد. مشکل بیشتر در ' . $label . ' دیده می‌شود.';
+        }
+    }
+    $details[] = $both ? 'انتقال فایل‌های دیگر را متوقف کنید و همین تست را با اینترنت دیگری تکرار کنید.'
+        : ($upload ? 'ارسال فایل و پشتیبان‌گیری خودکار را متوقف کنید و با وای‌فای یا سیم‌کارت دیگری تست بگیرید.'
+                   : 'دانلودهای هم‌زمان را متوقف کنید و با وای‌فای یا سیم‌کارت دیگری تست بگیرید.');
+    return [$code, $title, $details];
 }
 
 // منطق نتیجه‌گیری؛ ورودی همان چیزی است که ذخیره می‌شود
@@ -486,7 +537,6 @@ function diagVerdict(array $c): array
     $badT = array_values(array_filter($targets, fn($t) => ($t['ok'] ?? null) === false));
     usort($okT, fn($a, $b) => ($b['dl_kbps'] ?? 0) <=> ($a['dl_kbps'] ?? 0)
         ?: ($a['ping_ms'] ?? 60000) <=> ($b['ping_ms'] ?? 60000));
-    $best = $okT[0]['dl_kbps'] ?? 0;
     $counts = [];
     $healthy = [];
     if (!empty($c['offline'])) $notes[] = 'مرورگر هنگام تست قطع شبکه را گزارش کرد.';
@@ -500,9 +550,9 @@ function diagVerdict(array $c): array
         } else {
             $healthy[] = '«' . $t['label'] . '»';
         }
-        if (!empty($t['dl_kbps']) && $t['dl_kbps'] * 3 < $best) {
-            $notes[] = 'سرعت دانلود «' . $t['label'] . '» در این تست کمتر از یک‌سوم سریع‌ترین سرور بود.';
-        }
+    }
+    if ($badT) {
+        $notes[] = 'پاسخ پینگ دریافت نشد — ' . implode('، ', array_column($badT, 'label'));
     }
     $okLabels = implode('، ', array_slice($healthy, 0, 3));
 
@@ -514,7 +564,7 @@ function diagVerdict(array $c): array
     if ($services && !$okSvcs && count($bad) === count($services)) {
         $why = array_unique(array_map(fn($s) => $s['state'], $bad));
         $advice = in_array('disabled', $why, true) && count($why) === 1
-            ? ['سرویس شما غیرفعال است. برای بررسی به پشتیبانی پیام دهید.']
+            ? ['پنل این سرویس را غیرفعال گزارش کرده است. وضعیت آن را در «سرویس‌های من» بررسی کنید.']
             : ['سرویس شما ' . (in_array('limited', $why, true) ? 'حجمش تمام شده' : 'منقضی شده') . '. از بخش «سرویس‌های من» آن را تمدید کنید یا سرویس جدید بخرید.'];
         return $v('renew', 'سرویس شما فعال نیست', $advice);
     }
@@ -540,27 +590,32 @@ function diagVerdict(array $c): array
         ])));
     }
     if (!$okT && !$badT) {
-        return $v('untested', 'تست سرورها انجام نشد', ['برای بررسی تنظیمات تست سرعت با پشتیبانی تماس بگیرید.']);
+        return $v('untested', 'تست سرورها انجام نشد', ['هیچ مقصد قابل آزمایشی برای این اشتراک پیدا نشد. از این نتیجه نمی‌توان کیفیت اینترنت را تعیین کرد.']);
     }
     if ($counts) {
         $measured = count($okT) + count($badT);
+        $summary = diagTransferSummary($okT, $counts, $measured);
+        if ($summary) return $v(...$summary);
         $titles = [
             'unstable' => 'ارتباط با چند سرور ناپایدار بود',
             'high_ping' => 'پینگ چند سرور بالاست',
-            'slow_dl' => 'سرعت دانلود از چند سرور پایین است',
-            'slow_ul' => 'سرعت آپلود به چند سرور پایین است',
-            'timeout' => 'سرعت پایین یا وقفه در انتقال روی چند مسیر',
+            'dl_invalid' => 'چند سرور پاسخ معتبر دانلود ندادند',
+            'ul_invalid' => 'چند سرور آپلود را تأیید نکردند',
         ];
         foreach ($titles as $code => $title) {
             if ($measured >= 2 && ($counts[$code] ?? 0) * 2 > $measured) {
                 return $v($code, $title, [
-                    'این مشکل در بیشتر مسیرها دیده شد. دانلودهای دیگر را متوقف کنید و با اینترنت دیگری هم تست بگیرید.',
-                    $okLabels ? "مسیرهای بهتر در این تست: $okLabels" : 'اگر مشکل ادامه داشت نتیجه را با پشتیبانی بررسی کنید.',
+                    'تعداد مسیرهای درگیر ' . diagFaNumber($counts[$code]) . ' از ' . diagFaNumber($measured) . ' بود.',
+                    $okLabels ? "مسیرهای بهتر در این تست: $okLabels" : 'برای مقایسه همین تست را با اینترنت دیگری تکرار کنید.',
                 ]);
             }
         }
-        return $v('route_quality', 'کیفیت بعضی مسیرها پایین است', [
-            $okLabels ? "این کانفیگ‌ها را امتحان کنید: $okLabels" : 'جزئیات هر مسیر را ببینید و با اینترنت دیگری دوباره تست کنید.',
+        $problems = [];
+        foreach ($okT as $route) {
+            foreach (diagQuality($route) as $code => $text) $problems[$code] = $text;
+        }
+        return $v('route_quality', implode('، ', array_unique($problems)), [
+            $okLabels ? "مسیرهای بهتر در این تست: $okLabels" : 'مشکل در همهٔ مسیرها یکسان نبود. جزئیات هر مسیر را جداگانه بررسی کنید.',
         ]);
     }
     if ($badT && $okLabels !== '') {
@@ -579,13 +634,14 @@ function diagVerdict(array $c): array
         return $v('partial', 'تست بعضی سرورها کامل نشد', ['نتایج هر سرور را جداگانه بررسی کنید.']);
     }
     if ($okSvcs && !array_filter($okSvcs, fn($s) => !empty($s['online_at']))) {
-        return $v('never_connected', 'همه‌چیز سالم است؛ احتمالاً برنامه درست تنظیم نشده', [
+        return $v('never_connected', 'اتصال قبلی برای این سرویس ثبت نشده', [
             'این سرویس تا حالا حتی یک بار وصل نشده. لینک اشتراک یا کانفیگ را از ربات دوباره کپی کنید و طبق «آموزش» در برنامه وارد کنید.',
         ]);
     }
-    return $v('all_ok', 'مشکلی پیدا نشد', [
+    if (!$okSvcs) return $v('service_unknown', 'وضعیت سرویس مشخص نیست', ['مقصدهای تست پاسخ دادند اما وضعیت اشتراک تأیید نشد.']);
+    return $v('all_ok', 'در تست مسیرها مشکلی دیده نشد', [
         'سرویس فعال است و سرورها در دسترس‌اند. برنامه را کامل ببندید و دوباره باز کنید، و اگر چند کانفیگ دارید یکی دیگر را امتحان کنید.',
-        'اگر باز هم وصل نشد به پشتیبانی پیام دهید؛ گزارش این تست برایشان فرستاده شده.',
+        'این تست اتصال خود VPN را بررسی نمی‌کند. اگر وصل نمی‌شوید، لینک اشتراک را در برنامه به‌روز کنید.',
     ]);
 }
 
@@ -725,6 +781,7 @@ function diagNotify(array $row, array $ctx, array $verdict): void
     }
     // خلاصه برای خود کاربر در ربات، با دکمهٔ کار بعدی
     $userText = "🔍 <b>نتیجهٔ عیب‌یابی:</b> " . htmlspecialchars($verdict['title']) . "\n\n" . htmlspecialchars(implode("\n", $verdict['advice']));
+    if ($verdict['notes']) $userText .= "\n\n" . htmlspecialchars(implode("\n", $verdict['notes']));
     $kb = null;
     if ($verdict['code'] === 'renew') {
         $svc = $ctx['services'][0]['username'] ?? '';

@@ -48,7 +48,7 @@ if (!$allowed) {
     http_response_code(403);
 }
 header('Content-Type: text/html; charset=utf-8');
-$cfg = json_encode(['t' => $allowed ? $token : '', 'bot' => $botLink], JSON_UNESCAPED_SLASHES);
+$cfg = json_encode(['t' => $allowed ? $token : '', 'bot' => $botLink, 'minDl' => DIAG_LOW_DL_KBPS, 'minUl' => DIAG_LOW_UL_KBPS, 'highPing' => DIAG_HIGH_PING_MS, 'spread' => DIAG_PING_SPREAD_MS], JSON_UNESCAPED_SLASHES);
 ?><!DOCTYPE html>
 <html lang="fa" dir="rtl">
 <head>
@@ -72,7 +72,7 @@ h1{font-size:20px;margin:8px 0 4px}
 .row{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-top:1px solid var(--line);font-size:14px}
 .row:first-of-type{border-top:0}
 .row .k{min-width:0;overflow-wrap:anywhere}
-.row .v{flex-shrink:0;color:var(--muted)}
+.row .v{flex-shrink:0;max-width:56%;color:var(--muted)}
 .ok{color:var(--ok)!important}.bad{color:var(--bad)!important}.warn{color:var(--warn)!important}
 .tag{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:0 5px;margin-inline-start:4px}
 .verdict{border-width:2px}
@@ -112,7 +112,14 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
     <div class="card hidden" id="svcCard"><h2>📦 سرویس‌های شما</h2><div id="svcs"></div></div>
     <div class="card hidden" id="netCard"><h2>📡 اینترنت شما</h2><div id="net"></div></div>
     <div class="card hidden" id="tgtCard"><h2>🖥 دسترسی به سرورها</h2><div id="tgts"></div>
-      <p class="small">پینگ، دانلود و آپلود از اینترنت شما تا مقصد HTTPS هر سرور اندازه‌گیری می‌شود. اتصال VLESS و اعتبار کانفیگ در مرورگر قابل بررسی نیست. مصرف تست تا ۷٫۵ مگابایت است.</p>
+      <p class="small">پینگ، دانلود و آپلود از اینترنت شما تا مقصد HTTPS هر سرور اندازه‌گیری می‌شود. اتصال VLESS و اعتبار کانفیگ در مرورگر قابل بررسی نیست. برای هر سرور ۴ مگابایت دانلود می‌شود. فایل اول اتصال را آماده می‌کند و سرعت از سه فایل بعدی محاسبه می‌شود. تست کامل شش سرور با آپلود حدود ۲۵٫۵ مگابایت مصرف دارد.</p>
+    </div>
+    <div class="card hidden" id="longCard">
+      <h2>بررسی دوبارهٔ دانلود</h2>
+      <p class="small">برای مسیر انتخابی یک فایل برای آماده‌سازی اتصال و سپس سه فایل پشت سر هم دانلود می‌شود. میانگین سه دانلود آخر فقط اینجا نمایش داده می‌شود. هر بار ۴ مگابایت مصرف دارد.</p>
+      <select id="longNode" aria-label="انتخاب مسیر دانلود" style="width:100%;font:inherit;padding:8px"></select>
+      <button class="btn" type="button" id="longRun">تکرار دانلود ۴ مگابایتی</button>
+      <div id="longResult" role="status"></div>
     </div>
     <a class="btn hidden" id="back" href="<?= htmlspecialchars($botLink) ?>">بازگشت به ربات</a>
   </div>
@@ -212,24 +219,64 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
     el.textContent = fa(r.ping_ms) + ' ms';
     if (n < 3) el.textContent += ' · ' + fa(3-n) + ' ناموفق';
   }
+  async function measureDownload(url, update) {
+    var bytes = 1048576, started;
+    for (var i = 0; i < 4; i++) {
+      update(i === 0 ? 'آماده‌سازی اتصال…' : 'دانلود ' + fa(i) + ' از ۳…');
+      if (i === 1) started = now();
+      var sample = await measure(url, bytes);
+      if (typeof sample !== 'number') return sample;
+    }
+    return Math.round(3 * bytes * 8 / Math.max(1, now() - started));
+  }
   async function speedTests(nodes) {
-    function speed(k) { return k ? fa((k / 1000).toFixed(2)) + ' Mbps' : 'نامشخص'; }
+    function speed(value, limit) {
+      if (typeof value !== 'number') return {timeout:'مهلت ۶ ثانیه تمام شد', invalid:'پاسخ نامعتبر', error:'خطای ارتباط'}[value] || 'نامشخص';
+      return fa((value / 1000).toFixed(2)) + ' Mbps' + (value < limit ? ' · کند' : '');
+    }
     for (var x of nodes) {
       var r = res.targets[x.id];
       if (r.outcome !== 'resolved') continue;
       var el = $('tg' + x.id);
-      stage('دانلود از ' + x.label, 55 + 35 * x.id / nodes.length);
-      var dl = await measure(x.urls.dl, 1048576);
+      var dl = await measureDownload(x.urls.dl, function(message){
+        stage(x.label + ' — ' + message, 55 + 35 * x.id / nodes.length);
+      });
       r.dl_status = typeof dl === 'number' ? 'ok' : dl;
       r.dl_kbps = typeof dl === 'number' ? dl : null;
-      el.innerHTML += '<br>⬇️ ' + speed(r.dl_kbps);
+      el.innerHTML += '<br>⬇️ ' + speed(dl, CFG.minDl);
       stage('آپلود به ' + x.label, 55 + 35 * (x.id + 0.5) / nodes.length);
       var ul = await measure(x.urls.ul, 262144, true);
       r.ul_status = typeof ul === 'number' ? 'ok' : ul;
       r.ul_kbps = typeof ul === 'number' ? ul : null;
-      el.innerHTML += '<br>⬆️ ' + speed(r.ul_kbps);
-      el.className = 'v ' + (r.dl_kbps && r.ul_kbps ? 'ok' : 'warn');
+      el.innerHTML += '<br>⬆️ ' + speed(ul, CFG.minUl);
+      var good = r.dl_kbps >= CFG.minDl && r.ul_kbps >= CFG.minUl && r.ping_ms < CFG.highPing
+        && r.samples.length === 3 && r.samples[2] - r.samples[0] < CFG.spread;
+      el.className = 'v ' + (good ? 'ok' : 'warn');
     }
+  }
+  function offerLongDownload(nodes) {
+    var available = nodes.filter(function(x){ return res.targets[x.id].outcome === 'resolved'; });
+    if (!available.length || res.offline) return;
+    var menu = $('longNode'), button = $('longRun'), output = $('longResult');
+    menu.innerHTML = available.map(function(x){ return '<option>' + esc(x.label) + '</option>'; }).join('');
+    show('longCard');
+    button.onclick = async function(){
+      var x = available[menu.selectedIndex];
+      if (now() >= deadline) {
+        output.textContent = 'مهلت لینک تمام شد. از ربات لینک جدید بگیرید.';
+        return;
+      }
+      button.disabled = menu.disabled = true;
+      try {
+        var kbps = await measureDownload(x.urls.dl, function(message){ output.textContent = message; });
+        if (typeof kbps !== 'number') {
+          output.textContent = kbps === 'timeout' ? 'یکی از فایل‌ها در ۶ ثانیه دانلود نشد.' :
+            (kbps === 'invalid' ? 'سرور فایل کامل را تحویل نداد.' : 'ارتباط هنگام دانلود قطع شد.');
+          return;
+        }
+        output.textContent = x.label + ' — میانگین دانلود ' + fa((kbps / 1000).toFixed(2)) + ' مگابیت‌برثانیه';
+      } finally { button.disabled = menu.disabled = false; }
+    };
   }
   function fail(msg){ stage(msg, 100); $('prog').style.background = 'var(--bad)'; show('back'); }
 
@@ -344,9 +391,10 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
       var v = r.verdict, good = v.code === 'all_ok';
       var h = '<h2>' + (good ? '✅ ' : '⚠️ ') + esc(v.title) + '</h2><ul>' + v.advice.map(function(a){ return '<li>' + esc(a) + '</li>'; }).join('') + '</ul>';
       if (v.notes && v.notes.length) h += '<div class="note">' + v.notes.map(esc).join('<br>') + '</div>';
-      h += '<p class="small">نتیجه در ربات هم برایتان فرستاده شد و گزارش کامل به پشتیبانی رسید.</p>';
+      h += '<p class="small">نتیجهٔ تست در ربات هم برایتان ارسال شد.</p>';
       var el = $('verdict'); el.innerHTML = h; el.classList.add(good ? 'good' : 'badv'); show('verdict');
       $('svcCard').parentNode.insertBefore(el, $('svcCard'));
+      offerLongDownload(j.targets);
       stage('تست تمام شد.', 100); show('back');
       el.scrollIntoView({behavior:'smooth', block:'start'});
     });

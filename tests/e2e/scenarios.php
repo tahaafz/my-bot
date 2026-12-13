@@ -1423,6 +1423,30 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
         [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
         check($r['verdict']['code'] === $code, "majority quality warning: $code", $r);
     }
+    // Five incomplete uploads, one at 0.48 Mbps, and one incomplete download.
+    $routes = allTargets('resolved');
+    foreach ([10870, 16680, null, 13440, 8080, 3670] as $i => $dl) {
+        $routes[$i]['dl_kbps'] = $dl;
+        $routes[$i]['dl_status'] = $dl ? 'ok' : 'error';
+        $routes[$i]['ul_kbps'] = $i === 3 ? 480 : null;
+        $routes[$i]['ul_status'] = $i === 3 ? 'ok' : 'timeout';
+    }
+    mark();
+    [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
+    $summary = implode(' ', $r['verdict']['advice']);
+    check($r['verdict']['code'] === 'slow_ul' && str_contains($summary, '۵ مسیر از ۶') && str_contains($summary, '۰٫۴۸')
+        && str_contains($summary, 'دانلود در ۵ مسیر'), 'upload is isolated from successful downloads', $r['verdict']);
+    check(anyText(calls('1104'), 'آپلود اینترنت شما') && !anyText(calls('1104'), 'پشتیبانی'), 'specific diagnosis reaches Telegram');
+    $routes[3]['ul_kbps'] = null;
+    $routes[3]['ul_status'] = 'timeout';
+    [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
+    check($r['verdict']['code'] === 'timeout' && str_contains($r['verdict']['title'], 'آپلود'), 'timeouts do not invent a measured speed');
+    $routes = array_map(fn($t) => ['ul_kbps'=>null, 'ul_status'=>'invalid'] + $t, allTargets('resolved'));
+    [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
+    check($r['verdict']['code'] === 'ul_invalid', 'invalid responses are distinct from low upload speed');
+    $routes = array_map(fn($t) => ['dl_kbps'=>1600, 'ul_kbps'=>400] + $t, allTargets('resolved'));
+    [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
+    check($r['verdict']['code'] === 'slow_both', 'both directions can be weak together');
     $routes = allTargets('resolved');
     $routes[0]['samples'] = [100, 110];
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
