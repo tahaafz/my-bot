@@ -373,6 +373,10 @@ function userInfoKeyboard(array $targetUser, array $textbotlang): string
             [
                 ['text' => $recentToggleText, 'callback_data' => "toggle_auto_receipt_recent_user_{$targetUser['id']}"],
             ],
+            [
+                ['text' => diagUserEnabled($targetUser['id']) ? '✅ باز' : '❌ بسته', 'callback_data' => "toggle_diag_user_{$targetUser['id']}"],
+                ['text' => DIAG_BUTTON_TEXT, 'callback_data' => "toggle_diag_user_{$targetUser['id']}"],
+            ],
         ]
     ]);
 }
@@ -1552,6 +1556,7 @@ if (preg_match('/product_(\w+)/', $datain, $dataget)) {
                 ['text' => $textbotlang['users']['extend']['title'], 'callback_data' => 'extend_' . $username],
                 ['text' => '⛔️ قطع دسترسی', 'callback_data' => 'changelink_' . $username],
             ],
+            ...( diagAllowed($from_id) ? [[['text' => DIAG_BUTTON_TEXT, 'callback_data' => 'diagsvc_' . $username]]] : [] ),
             ...( ($marzban_list_get['allow_delete'] ?? 'offdelete') === 'ondelete' && $DataUserOut['expire'] && $timeDiff > 5 * 86400
                 ? [[['text' => '🗑 حذف سرویس', 'callback_data' => 'deleteservice_' . $username]]]
                 : [] ),
@@ -2330,6 +2335,27 @@ $link_config = "
 if (!empty($setting['Channel_Report'])) {
         sendmessage($setting['Channel_Report'], $text_report, $usertestReport, 'HTML');
     }
+}
+#-----------diag (عیب‌یابی اتصال)------------#
+if ($text === DIAG_BUTTON_TEXT || $datain === 'diag') {
+    if (!diagAllowed($from_id)) {
+        sendmessage($from_id, "این بخش برای شما فعال نیست.", $keyboard, 'HTML');
+        return;
+    }
+    step('home', $from_id);
+    diagSendLink($from_id);
+    return;
+}
+if (preg_match('/^diagsvc_(\w+)$/', (string)$datain, $diagMatch)) {
+    $stmt = $pdo->prepare("SELECT username FROM invoice WHERE username = ? AND id_user = ?");
+    $stmt->execute([$diagMatch[1], (string)$from_id]);
+    if (!diagAllowed($from_id) || !$stmt->fetchColumn()) {
+        telegram('answerCallbackQuery', ['callback_query_id' => $callback_query_id, 'text' => 'این بخش در دسترس نیست.', 'show_alert' => true]);
+        return;
+    }
+    telegram('answerCallbackQuery', ['callback_query_id' => $callback_query_id]);
+    diagSendLink($from_id, $diagMatch[1]);
+    return;
 }
 #-----------help------------#
 if ($text == $datatextbot['text_help'] || $datain == "helpbtn") {
@@ -5361,6 +5387,28 @@ if ($text == "👁‍🗨 مشاهده اطلاعات کاربر") {
     sendmessage($from_id, $textbotlang['Admin']['ManageUser']['ViewInfo'], $userinfo, 'HTML');
     sendmessage($from_id, $textbotlang['users']['selectoption'], $User_Services, 'HTML');
     step('home', $from_id);
+}
+if (preg_match('/^toggle_diag_user_(\d+)$/', (string)$datain, $matches)) {
+    $targetUser = select("user", "*", "id", $matches[1], "select");
+    if (!$targetUser) {
+        telegram('answerCallbackQuery', ['callback_query_id' => $callback_query_id, 'text' => 'کاربر یافت نشد.', 'show_alert' => true, 'cache_time' => 5]);
+    } else {
+        $diagOn = diagToggleAccess($matches[1], $from_id);
+        Editmessagetext($from_id, $message_id, $textbotlang['Admin']['ManageUser']['ViewInfo'], userInfoKeyboard($targetUser, $textbotlang));
+        telegram('answerCallbackQuery', [
+            'callback_query_id' => $callback_query_id,
+            'text' => $diagOn ? 'عیب‌یابی اتصال برای این کاربر باز شد.' : 'عیب‌یابی اتصال برای این کاربر بسته شد.',
+            'show_alert' => false,
+            'cache_time' => 5,
+        ]);
+        if ($diagOn) {
+            // منوی پایین تا پیام بعدی ربات عوض نمی‌شود؛ همین حالا منوی جدید فرستاده می‌شود
+            sendmessage($matches[1], "🔍 بخش «عیب‌یابی اتصال» برای شما فعال شد. هر وقت وصل نشدید، از منوی پایین دکمهٔ «" . DIAG_BUTTON_TEXT . "» را بزنید.", mainMenuKeyboard($matches[1]), 'HTML');
+        }
+    }
+}
+if ($text === DIAG_STATS_BUTTON_TEXT) {
+    sendmessage($from_id, diagStatsText(), $keyboardadmin, 'HTML');
 }
 if (preg_match('/^toggle_auto_receipt_user_(\d+)$/', $datain, $matches)) {
     $targetUser = select("user", "*", "id", $matches[1], "select");

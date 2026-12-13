@@ -1,0 +1,279 @@
+<?php
+// صفحهٔ «عیب‌یابی اتصال». با لینک امضاشده از ربات باز می‌شود (diag_lib.php).
+ini_set('error_log', 'error_log');
+date_default_timezone_set('Asia/Tehran');
+require_once __DIR__ . '/../../env/config.php';
+require_once __DIR__ . '/botapi.php';
+require_once __DIR__ . '/functions.php';
+require_once __DIR__ . '/panels.php';
+
+header('Cache-Control: no-store');
+header('Referrer-Policy: no-referrer');
+header('X-Robots-Tag: noindex, nofollow');
+header('X-Content-Type-Options: nosniff');
+
+$action = (string)($_GET['a'] ?? '');
+$token = (string)($_GET['t'] ?? '');
+$tok = diagVerifyToken($token);
+$allowed = $tok && diagAllowed($tok['uid']);
+
+function diagJson(array $data, int $code = 200): void
+{
+    http_response_code($code);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($data, JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+if ($action !== '') {
+    if (!$allowed) diagJson(['ok' => false, 'error' => 'denied'], 403);
+    switch ($action) {
+        case 'ping':
+            diagJson(['t' => (int)round(microtime(true) * 1000)]);
+        case 'start':
+            if ($_SERVER['REQUEST_METHOD'] !== 'POST') diagJson(['ok' => false, 'error' => 'method'], 405);
+            diagJson(diagStart($tok, diagClientIp(), (string)($_SERVER['HTTP_USER_AGENT'] ?? '')));
+        case 'dl':
+            $n = max(1024, min(DIAG_DL_MAX, (int)($_GET['n'] ?? 1048576)));
+            @ini_set('zlib.output_compression', '0');
+            while (ob_get_level() > 0) ob_end_clean();
+            header('Content-Type: application/octet-stream');
+            header('Content-Encoding: identity');
+            header('Content-Length: ' . $n);
+            $chunk = random_bytes(65536);
+            for ($left = $n; $left > 0; $left -= 65536) {
+                echo $left >= 65536 ? $chunk : substr($chunk, 0, $left);
+                flush();
+                if (connection_aborted()) break;
+            }
+            exit;
+        case 'ul':
+            if ($_SERVER['REQUEST_METHOD'] !== 'POST') diagJson(['ok' => false, 'error' => 'method'], 405);
+            $in = fopen('php://input', 'rb');
+            $bytes = 0;
+            while (!feof($in) && $bytes <= DIAG_UL_MAX) {
+                $buf = fread($in, 65536);
+                if ($buf === false || $buf === '') break;
+                $bytes += strlen($buf);
+            }
+            diagJson(['ok' => true, 'bytes' => $bytes]);
+        case 'report':
+            if ($_SERVER['REQUEST_METHOD'] !== 'POST') diagJson(['ok' => false, 'error' => 'method'], 405);
+            $in = json_decode((string)file_get_contents('php://input', false, null, 0, 65536), true);
+            diagJson(diagFinish($tok, is_array($in) ? $in : []));
+        default:
+            diagJson(['ok' => false, 'error' => 'unknown'], 404);
+    }
+}
+
+$botLink = 'https://t.me/' . rawurlencode((string)($usernamebot ?? ''));
+if (!$allowed) {
+    http_response_code(403);
+}
+header('Content-Type: text/html; charset=utf-8');
+$cfg = json_encode(['t' => $allowed ? $token : '', 'bot' => $botLink], JSON_UNESCAPED_SLASHES);
+?><!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>عیب‌یابی اتصال</title>
+<style>
+:root{--bg:#f4f6fa;--card:#fff;--fg:#1d2433;--muted:#6b7489;--line:#e3e7ef;--ok:#1a9b5b;--bad:#d64545;--warn:#c98a00;--acc:#2f6fed;--soft:#eef3ff}
+@media (prefers-color-scheme:dark){:root{--bg:#10141c;--card:#181e29;--fg:#e8ecf4;--muted:#97a0b3;--line:#283143;--ok:#3cc884;--bad:#f07070;--warn:#e7b43c;--acc:#6f9bff;--soft:#1d2840}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.8 Vazirmatn,"Segoe UI",Tahoma,sans-serif}
+main{max-width:560px;margin:0 auto;padding:16px}
+h1{font-size:20px;margin:8px 0 4px}
+.sub{color:var(--muted);font-size:13px;margin:0 0 14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin:0 0 12px}
+.card h2{font-size:15px;margin:0 0 8px}
+.bar{height:8px;background:var(--line);border-radius:8px;overflow:hidden;margin:6px 0 2px}
+.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .4s}
+.row{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-top:1px solid var(--line);font-size:14px}
+.row:first-of-type{border-top:0}
+.row .k{min-width:0;overflow-wrap:anywhere}
+.row .v{white-space:nowrap;color:var(--muted)}
+.ok{color:var(--ok)!important}.bad{color:var(--bad)!important}.warn{color:var(--warn)!important}
+.tag{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:0 5px;margin-inline-start:4px}
+.verdict{border-width:2px}
+.verdict.good{border-color:var(--ok)}.verdict.badv{border-color:var(--bad)}
+.verdict h2{font-size:18px}
+.verdict ul{margin:6px 0 0;padding-inline-start:20px}
+.note{background:var(--soft);border-radius:10px;padding:8px 12px;font-size:13px;margin-top:8px}
+.btn{display:block;text-align:center;background:var(--acc);color:#fff;text-decoration:none;border-radius:10px;padding:10px;margin-top:10px;font-weight:bold}
+.hidden{display:none}
+.small{font-size:12px;color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+  <h1>🔍 عیب‌یابی اتصال</h1>
+  <p class="sub">حدود ۳۰ ثانیه صبر کنید و صفحه را نبندید. اگر VPN روشن است، اول خاموشش کنید.</p>
+
+  <div class="card" id="denied" <?= $allowed ? 'hidden' : '' ?>>
+    <h2>⛔️ لینک نامعتبر است</h2>
+    <p>این لینک منقضی شده یا مال شما نیست. از ربات دوباره دکمهٔ «عیب‌یابی اتصال» را بزنید.</p>
+    <a class="btn" href="<?= htmlspecialchars($botLink) ?>">بازگشت به ربات</a>
+  </div>
+
+  <div id="app" <?= $allowed ? '' : 'hidden' ?>>
+    <div class="card">
+      <div id="stage">در حال آماده‌سازی…</div>
+      <div class="bar"><i id="prog"></i></div>
+    </div>
+    <div class="card verdict hidden" id="verdict"></div>
+    <div class="card hidden" id="svcCard"><h2>📦 سرویس‌های شما</h2><div id="svcs"></div></div>
+    <div class="card hidden" id="netCard"><h2>📡 اینترنت شما</h2><div id="net"></div></div>
+    <div class="card hidden" id="tgtCard"><h2>🖥 دسترسی به سرورها</h2><div id="tgts"></div>
+      <p class="small">مرورگر فقط می‌تواند درخواست وب بفرستد. سرورهای دامنه‌دار (CDN) دقیق تست می‌شوند؛ سرورهای Reality/TCP فقط «تخمینی» (آیا پورت می‌رسد یا نه)، نه خود اتصال VPN.</p>
+    </div>
+    <a class="btn hidden" id="back" href="<?= htmlspecialchars($botLink) ?>">بازگشت به ربات</a>
+  </div>
+</main>
+<script>
+(function(){
+  var CFG = <?= $cfg ?>;
+  if (!CFG.t) return;
+  var $ = function(id){ return document.getElementById(id); };
+  var API = function(a){ return 'diag.php?a=' + a + '&t=' + encodeURIComponent(CFG.t); };
+  var esc = function(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); };
+  var fa = function(n){ return String(n).replace(/\d/g, function(d){ return '۰۱۲۳۴۵۶۷۸۹'[d]; }); };
+  var progress = 0;
+  function stage(text, p){ $('stage').textContent = text; if (p > progress){ progress = p; $('prog').style.width = p + '%'; } }
+  function show(id){ $(id).classList.remove('hidden'); }
+  function row(k, v, cls){ return '<div class="row"><span class="k">' + k + '</span><span class="v ' + (cls||'') + '">' + v + '</span></div>'; }
+  function now(){ return (window.performance && performance.now) ? performance.now() : Date.now(); }
+
+  function probe(url, timeout){
+    var ctl = new AbortController(), t0 = now(), timedOut = false;
+    var timer = setTimeout(function(){ timedOut = true; ctl.abort(); }, timeout);
+    var u = url + (url.indexOf('?') >= 0 ? '&' : '?') + '_=' + Date.now();
+    return fetch(u, {mode:'no-cors', cache:'no-store', credentials:'omit', referrerPolicy:'no-referrer', signal: ctl.signal})
+      .then(function(){ return {outcome:'resolved', ms: Math.round(now() - t0)}; })
+      .catch(function(){ return {outcome: timedOut ? 'timeout' : 'error', ms: Math.round(now() - t0)}; })
+      .finally(function(){ clearTimeout(timer); });
+  }
+  function anyOk(urls){
+    return Promise.all(urls.map(function(u){ return probe(u, 6000); })).then(function(rs){
+      return rs.some(function(r){ return r.outcome === 'resolved'; });
+    });
+  }
+  function clock(){
+    var best = null, i = 0;
+    function one(){
+      var t0 = Date.now();
+      return fetch(API('ping'), {cache:'no-store'}).then(function(r){ return r.json(); }).then(function(j){
+        var t1 = Date.now(), rtt = t1 - t0, skew = Math.round((t0 + t1) / 2 - j.t);
+        if (!best || rtt < best.rtt) best = {rtt: rtt, skew: skew};
+      }).catch(function(){});
+    }
+    return one().then(one).then(one).then(function(){ return best; });
+  }
+  function readAll(resp){
+    var reader = resp.body && resp.body.getReader ? resp.body.getReader() : null, got = 0;
+    if (!reader) return resp.arrayBuffer().then(function(b){ return b.byteLength; });
+    function pump(){ return reader.read().then(function(x){ if (x.done) return got; got += x.value.length; return pump(); }); }
+    return pump().catch(function(){ return got; });
+  }
+  function download(){
+    var best = null;
+    function once(n){
+      var ctl = new AbortController(), t0 = now();
+      var timer = setTimeout(function(){ ctl.abort(); }, 7000);
+      return fetch(API('dl') + '&n=' + n, {cache:'no-store', signal: ctl.signal}).then(readAll).catch(function(){ return 0; })
+        .then(function(got){ clearTimeout(timer); var ms = now() - t0; if (got > 65536) { var k = Math.round(got * 8 / ms); if (!best || k > best) best = k; } return ms; });
+    }
+    return once(1048576).then(function(ms){ return ms < 2500 ? once(6291456) : null; }).then(function(){ return best; });
+  }
+  function upload(){
+    var n = 1048576, buf = new Uint8Array(n);
+    for (var i = 0; i < n; i += 65536) crypto.getRandomValues(buf.subarray(i, Math.min(n, i + 65536)));
+    var ctl = new AbortController(), t0 = now();
+    var timer = setTimeout(function(){ ctl.abort(); }, 7000);
+    return fetch(API('ul'), {method:'POST', body: buf, headers:{'Content-Type':'application/octet-stream'}, signal: ctl.signal})
+      .then(function(r){ return r.json(); }).then(function(j){ return j.bytes > 0 ? Math.round(j.bytes * 8 / (now() - t0)) : null; })
+      .catch(function(){ return null; }).finally(function(){ clearTimeout(timer); });
+  }
+  function fail(msg){ stage(msg, 100); $('prog').style.background = 'var(--bad)'; show('back'); }
+
+  var res = {targets: []}, start;
+  stage('دریافت وضعیت سرویس‌ها…', 5);
+  fetch(API('start'), {method:'POST', cache:'no-store'}).then(function(r){ return r.json(); }).then(function(j){
+    if (!j.ok) {
+      var m = {used:'این لینک قبلاً استفاده شده؛ از ربات لینک جدید بگیرید.', rate:'تعداد تست‌ها زیاد است؛ یک ساعت دیگر دوباره امتحان کنید.', denied:'دسترسی ندارید؛ از ربات دوباره لینک بگیرید.'};
+      return fail(m[j.error] || 'خطا در شروع تست؛ دوباره امتحان کنید.');
+    }
+    start = j;
+    var s = '';
+    if (!j.services.length) s = row('سرویس فعالی پیدا نشد', '—');
+    j.services.forEach(function(x){
+      s += row(esc(x.username), esc(x.state_text) + (x.state === 'ok' && !x.online ? ' · هرگز وصل نشده' : ''), x.state === 'ok' ? 'ok' : (x.state === 'unknown' ? 'warn' : 'bad'));
+    });
+    $('svcs').innerHTML = s; show('svcCard');
+    $('net').innerHTML = row('اپراتور', esc(j.operator || 'نامشخص')) + row('VPN', j.vpn === true ? 'روشن است ⚠️' : (j.vpn === false ? 'خاموش ✅' : 'نامشخص'), j.vpn === true ? 'bad' : (j.vpn === false ? 'ok' : ''))
+      + '<div id="netLive"></div>';
+    show('netCard');
+    var t = '';
+    j.targets.forEach(function(x){
+      t += '<div class="row"><span class="k">' + esc(x.label) + (x.kind === 'rough' ? '<span class="tag">تخمینی</span>' : '') + '</span><span class="v" id="tg' + x.id + '">' + (x.kind === 'skip' ? 'قابل تست نیست' : '⏳') + '</span></div>';
+    });
+    $('tgts').innerHTML = t || row('کانفیگی برای تست پیدا نشد', '—');
+    show('tgtCard');
+
+    stage('بررسی ساعت، اینترنت و سرورها…', 15);
+    var tick = setInterval(function(){ if (progress < 55) stage($('stage').textContent, progress + 3); }, 500);
+    var jobs = [
+      clock().then(function(c){ res.clock = c; }),
+      anyOk(['https://www.aparat.com/favicon.ico', 'https://www.digikala.com/favicon.ico']).then(function(v){ res.inet_ir = v; }),
+      anyOk(['https://www.google.com/favicon.ico', 'https://www.cloudflare.com/favicon.ico']).then(function(v){ res.inet_foreign = v; })
+    ];
+    j.targets.forEach(function(x){
+      if (x.kind === 'skip') { res.targets.push({id: x.id, outcome: 'skip'}); return; }
+      jobs.push(probe(x.url, 5000).then(function(r){
+        res.targets.push({id: x.id, outcome: r.outcome, ms: r.ms});
+        var good = r.outcome === 'resolved' || (x.kind === 'rough' && r.outcome === 'error' && r.ms < <?= DIAG_ROUGH_REACH_MS ?>);
+        var el = $('tg' + x.id); el.className = 'v ' + (good ? 'ok' : 'bad');
+        el.textContent = good ? '✅ ' + fa(r.ms) + 'ms' : (r.outcome === 'timeout' ? '❌ پاسخ نداد' : '❌ خطا');
+      }));
+    });
+    return Promise.all(jobs).then(function(){
+      clearInterval(tick);
+      var live = '';
+      if (res.clock) live += row('ساعت گوشی', Math.abs(res.clock.skew) > 60000 ? fa(Math.round(Math.abs(res.clock.skew) / 1000)) + ' ثانیه اختلاف ❌' : 'درست ✅', Math.abs(res.clock.skew) > 60000 ? 'bad' : 'ok');
+      live += row('سایت‌های ایرانی', res.inet_ir ? 'باز ✅' : 'باز نشد ❌', res.inet_ir ? 'ok' : 'bad');
+      live += row('سایت‌های خارجی', res.inet_foreign ? 'باز ✅' : 'باز نشد ❌', res.inet_foreign ? 'ok' : 'bad');
+      $('netLive').innerHTML = live;
+      stage('تست سرعت دانلود…', 60);
+      return download();
+    }).then(function(d){
+      res.dl = d;
+      stage('تست سرعت آپلود…', 80);
+      return upload();
+    }).then(function(u){
+      res.ul = u;
+      var sp = row('سرعت دانلود', res.dl ? fa((res.dl / 1000).toFixed(1)) + ' مگابیت' : 'نامشخص') + row('سرعت آپلود', res.ul ? fa((res.ul / 1000).toFixed(1)) + ' مگابیت' : 'نامشخص');
+      $('netLive').innerHTML += sp;
+      stage('ثبت نتیجه…', 92);
+      return fetch(API('report'), {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
+        clock_skew_ms: res.clock ? res.clock.skew : null, rtt_ms: res.clock ? res.clock.rtt : null,
+        inet_ir: res.inet_ir, inet_foreign: res.inet_foreign, targets: res.targets, dl_kbps: res.dl, ul_kbps: res.ul
+      })}).then(function(r){ return r.json(); });
+    }).then(function(r){
+      if (!r.ok) return fail('ثبت نتیجه انجام نشد؛ از ربات لینک جدید بگیرید.');
+      var v = r.verdict, good = v.code === 'all_ok';
+      var h = '<h2>' + (good ? '✅ ' : '⚠️ ') + esc(v.title) + '</h2><ul>' + v.advice.map(function(a){ return '<li>' + esc(a) + '</li>'; }).join('') + '</ul>';
+      if (v.notes && v.notes.length) h += '<div class="note">' + v.notes.map(esc).join('<br>') + '</div>';
+      h += '<p class="small">نتیجه در ربات هم برایتان فرستاده شد و گزارش کامل به پشتیبانی رسید.</p>';
+      var el = $('verdict'); el.innerHTML = h; el.classList.add(good ? 'good' : 'badv'); show('verdict');
+      $('svcCard').parentNode.insertBefore(el, $('svcCard'));
+      stage('تست تمام شد.', 100); show('back');
+      el.scrollIntoView({behavior:'smooth', block:'start'});
+    });
+  }).catch(function(){ fail('ارتباط با سرور قطع شد؛ دوباره امتحان کنید.'); });
+})();
+</script>
+</body>
+</html>

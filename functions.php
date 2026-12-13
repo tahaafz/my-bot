@@ -254,6 +254,9 @@ function mainMenuKeyboard($targetId)
         'resize_keyboard' => true,
     ];
 
+    if (diagAllowed($targetId)) {
+        $kb['keyboard'][] = [['text' => DIAG_BUTTON_TEXT]];
+    }
     if (is_array($admin_ids) && in_array($targetId, $admin_ids)) {
         $kb['keyboard'][] = [['text' => 'ادمین']];
     }
@@ -576,3 +579,6 @@ function pendingCartReceiptMessage(array $receipt): string
 {
     return "⏳ رسید قبلی شما هنوز در انتظار بررسی ادمین است.\n\n🛒 کد پیگیری: <code>{$receipt['id_order']}</code>\n💸 مبلغ: " . number_format((int)$receipt['price']) . " تومان\n\nتا زمانی که این رسید بررسی نشده، امکان ارسال واریزی جدید وجود ندارد.";
 }
+
+// عیب‌یابی اتصال (diag.php)
+require_once __DIR__ . '/diag_lib.php';

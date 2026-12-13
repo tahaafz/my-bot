@@ -14,5 +14,6 @@ How it works:
 - `TELEGRAM_API_BASE` points the bot at `fake_telegram.php`, which logs every call.
 - `prepend.php` makes local requests look like they come from Telegram's IP range (test copy only).
 - Panel rows point at `fake_panel.php`; touching `panel_state.json.fail` makes the panel reject writes.
+- Connection troubleshooting (`diag.php`): `fake_panel.php` also answers `/ipapi/{ip}` in place of ip-api.com (5.x = MCI, 2.x = Irancell, 185.x = Germany/VPN), and the `X-E2E-IP` header sets the visitor's IP (test copy only).
 
 Nothing here touches the production bot, database or Telegram.

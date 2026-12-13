@@ -54,6 +54,7 @@ function resetWorld(): void
     @unlink($PANEL_STATE . '.down');
     clearRenewalsHeartbeat();
     try { $pdo->exec("DELETE FROM processed_updates"); } catch (Throwable $e) {}
+    foreach (['diag_access', 'diag_report', 'diag_ipinfo'] as $t) { try { $pdo->exec("DELETE FROM $t"); } catch (Throwable $e) {} }
     @unlink($PANEL_STATE . '.lose_create');
     $pdo->exec("UPDATE setting SET Bot_Status = 'on', roll_Status = 'off', get_number = 'off', NotUser = 'onnotuser', Channel_Report = NULL");
     q("INSERT INTO marzban_panel (name_panel, url_panel, username_panel, password_panel, type, MethodUsername, status, sell_enabled, renew_mode, proxies, inbounds)
@@ -1170,6 +1171,256 @@ scenario('46. Test accounts already gone from the panel are dropped instead of b
     check($left === ['1092_live'], 'missing test account removed, active one kept', $left);
     check(!calls('1091') && isset(panelState()['1092_live']), 'no message sent, nothing deleted from the panel', calls('1091'));
     $pdo->exec("DELETE FROM TestAccount");
+});
+
+
+// --------------------------------------------------------------------------- connection troubleshooting (diag.php)
+require_once getenv('E2E_WORK') . '/x/bot/diag_lib.php';
+$APIKEY = 'E2E_TEST_TOKEN';
+const DIAG_LINKS = [
+    'vless://11111111-aaaa-bbbb-cccc-000000000001@cdn.example.com:443?security=tls&sni=cdn.example.com&type=ws&host=cdn.example.com#CDN-1',
+    'vless://11111111-aaaa-bbbb-cccc-000000000003@45.10.165.144:443?security=reality&sni=www.google.com&type=tcp#Reality-DE',
+    'trojan://secretpass4444@node.example.net:8443?security=tls&sni=node.example.net#Trojan-NL',
+];
+function diagVmessLink(): string
+{
+    return 'vmess://' . base64_encode(json_encode(['add' => '104.16.1.1', 'port' => '2053', 'id' => '22222222-aaaa-bbbb-cccc-000000000002', 'net' => 'ws', 'host' => 'ws.example.org', 'sni' => 'ws.example.org', 'tls' => 'tls', 'ps' => 'VMESS-WS']));
+}
+function diagBase(): string { return dirname(getenv('E2E_BOT_URL')); }
+function http(string $method, string $url, $body = null, array $headers = []): array
+{
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [CURLOPT_CUSTOMREQUEST => $method, CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 60, CURLOPT_HTTPHEADER => $headers]);
+    if ($body !== null) curl_setopt($ch, CURLOPT_POSTFIELDS, is_array($body) ? json_encode($body) : $body);
+    $out = (string)curl_exec($ch);
+    $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    return [$code, $out];
+}
+function diagApi(string $token, string $action, $body = null, string $ip = '5.1.2.3'): array
+{
+    [$code, $out] = http($body === null && $action !== 'start' ? 'GET' : 'POST', diagBase() . '/diag.php?a=' . $action . '&t=' . urlencode($token), $body ?? '', ['X-E2E-IP: ' . $ip, 'Content-Type: application/json']);
+    return [$code, json_decode($out, true), $out];
+}
+function urlButtons(array $calls): array
+{
+    $out = [];
+    foreach ($calls as $c) {
+        $kb = json_decode((string)($c['params']['reply_markup'] ?? ''), true);
+        foreach ($kb['inline_keyboard'] ?? [] as $row) foreach ($row as $b) if (isset($b['url'])) $out[] = $b['url'];
+    }
+    return $out;
+}
+function replyKeyboardTexts(array $calls): array
+{
+    $out = [];
+    foreach ($calls as $c) {
+        $kb = json_decode((string)($c['params']['reply_markup'] ?? ''), true);
+        foreach ($kb['keyboard'] ?? [] as $row) foreach ($row as $b) $out[] = $b['text'] ?? '';
+    }
+    return $out;
+}
+function tokenOf(string $url): string { parse_str((string)parse_url($url, PHP_URL_QUERY), $q); return $q['t'] ?? ''; }
+function diagEnable(string $uid): void { diagEnsureTables(); q("INSERT IGNORE INTO diag_access (id_user, enabled_by, enabled_at) VALUES (?, '900', ?)", [$uid, time()]); }
+// service with the four test configs on the fake panel
+function diagService(string $uid, string $svc, array $fields = []): void
+{
+    seedService($uid, $svc);
+    setPanelUser($svc, $fields + ['links' => array_merge(DIAG_LINKS, [diagVmessLink()]), 'online_at' => '2026-12-12T10:00:00']);
+}
+// targets come back in link order: 0 CDN-1 (tls), 1 Reality-DE (rough), 2 Trojan-NL (tls), 3 VMESS-WS (tls)
+function diagRun(string $uid, array $report, string $ip = '5.1.2.3', string $svc = ''): array
+{
+    // earlier tests of this scenario move out of the hourly limit window
+    q("UPDATE diag_report SET created_at = created_at - 3700 WHERE id_user = ?", [$uid]);
+    $tok = diagMakeToken($uid, $svc);
+    [, $start] = diagApi($tok, 'start', null, $ip);
+    [, $rep] = diagApi($tok, 'report', $report, $ip);
+    return [$start, $rep, $tok];
+}
+function allTargets(string $outcome, int $ms = 120): array
+{
+    return array_map(fn($i) => ['id' => $i, 'outcome' => $outcome, 'ms' => $ms], range(0, 3));
+}
+const DIAG_HEALTHY = ['clock_skew_ms' => 1200, 'inet_ir' => true, 'inet_foreign' => true, 'dl_kbps' => 20000, 'ul_kbps' => 5000];
+
+scenario('47. Troubleshooting is closed by default; the admin opens and closes it from the user profile', function () {
+    seedUser('1100', 0);
+    seedService('1100', '1100_d1');
+    mark();
+    message('1100', DIAG_BUTTON_TEXT);
+    check(anyText(calls('1100'), 'برای شما فعال نیست') && !urlButtons(calls('1100')), 'closed: the button text gives no link', texts(calls('1100')));
+    mark();
+    callback('1100', 'product_1100_d1');
+    check(!in_array('diagsvc_1100_d1', buttons(calls('1100')), true), 'closed: no troubleshooting button on the service screen', buttons(calls('1100')));
+    mark();
+    callback('1100', 'diagsvc_1100_d1');
+    check(!urlButtons(calls('1100')), 'closed: diagsvc_ callback gives no link', texts(calls('1100')));
+
+    mark();
+    message(ADMIN, '👁‍🗨 مشاهده اطلاعات کاربر');
+    message(ADMIN, '1100');
+    check(in_array('toggle_diag_user_1100', buttons(calls(ADMIN)), true), 'admin profile shows the troubleshooting toggle', buttons(calls(ADMIN)));
+    mark();
+    callback(ADMIN, 'toggle_diag_user_1100');
+    check((bool)one("SELECT 1 AS x FROM diag_access WHERE id_user = '1100'"), 'toggle opens access');
+    $edit = array_values(array_filter(calls(ADMIN), fn($c) => $c['method'] === 'editmessagetext'));
+    $editTexts = [];
+    foreach (json_decode((string)($edit[0]['params']['reply_markup'] ?? ''), true)['inline_keyboard'] ?? [] as $r) foreach ($r as $b) $editTexts[] = $b['text'];
+    check(in_array('✅ باز', $editTexts, true), 'profile button now says open', $editTexts);
+    check(in_array(DIAG_BUTTON_TEXT, replyKeyboardTexts(calls('1100')), true), 'user gets the new main menu with the button', texts(calls('1100')));
+
+    mark();
+    message('1100', DIAG_BUTTON_TEXT);
+    $links = urlButtons(calls('1100'));
+    check(count($links) === 1 && str_contains($links[0], '/diag.php?t='), 'open: the button sends a personal link', $links);
+    [$code] = http('GET', $links[0]);
+    check($code === 200, 'the link opens the page', $code);
+    mark();
+    callback('1100', 'product_1100_d1');
+    check(in_array('diagsvc_1100_d1', buttons(calls('1100')), true), 'open: service screen has the troubleshooting button', buttons(calls('1100')));
+    mark();
+    callback('1100', 'diagsvc_1100_d1');
+    $svcLinks = urlButtons(calls('1100'));
+    check(count($svcLinks) === 1 && diagVerifyToken(tokenOf($svcLinks[0]))['service'] === '1100_d1', 'service button link is limited to that service', $svcLinks);
+
+    callback(ADMIN, 'toggle_diag_user_1100');
+    check(!one("SELECT 1 AS x FROM diag_access WHERE id_user = '1100'"), 'second toggle closes access');
+    [$code] = http('GET', $links[0]);
+    [$apiCode] = diagApi(tokenOf($links[0]), 'start');
+    check($code === 403 && $apiCode === 403, 'closed again: the old link stops working', [$code, $apiCode]);
+});
+
+scenario('48. Signed link: forged, expired or someone else\'s service is refused', function () {
+    seedUser('1101', 0);
+    seedUser('1102', 0);
+    seedService('1102', '1102_other');
+    diagEnable('1101');
+    mark();
+    callback('1101', 'diagsvc_1102_other');
+    check(!urlButtons(calls('1101')) && array_filter(calls(), fn($c) => $c['method'] === 'answercallbackquery' && !empty($c['params']['show_alert'])), 'another user\'s service: alert, no link', texts(calls('1101')));
+    $good = diagMakeToken('1101');
+    [$code, $html] = http('GET', diagBase() . '/diag.php?t=' . $good);
+    check($code === 200 && str_contains($html, 'عیب‌یابی اتصال') && str_contains($html, $good), 'valid token opens the page', $code);
+    $forged = $good;
+    $forged[5] = $forged[5] === 'A' ? 'B' : 'A';
+    [$c1] = http('GET', diagBase() . '/diag.php?t=' . $forged);
+    $other = diagMakeToken('1102'); // valid signature, but 1102 is not enabled
+    [$c2] = diagApi($other, 'start');
+    $expired = diagMakeToken('1101', '', time() - DIAG_TOKEN_TTL - 10);
+    [$c3] = diagApi($expired, 'start');
+    // the user id inside a valid token cannot be swapped
+    [$payload, $sig] = explode('.', $good);
+    $swapped = diagB64(str_replace('1101|', '1102|', diagUnB64($payload))) . '.' . $sig;
+    [$c4] = diagApi($swapped, 'ping');
+    check([$c1, $c2, $c3, $c4] === [403, 403, 403, 403], 'forged / not enabled / expired / swapped user → 403', [$c1, $c2, $c3, $c4]);
+});
+
+scenario('49. Start: service status, operator and test targets without secrets', function () {
+    seedUser('1103', 0);
+    diagEnable('1103');
+    diagService('1103', '1103_ok');
+    diagService('1103', '1103_exp', ['expire' => time() - 3600]);
+    diagService('1103', '1103_lim', ['used_traffic' => 20 * 1024 ** 3]);
+    $tok = diagMakeToken('1103');
+    [$code, $j, $raw] = diagApi($tok, 'start');
+    $states = array_column($j['services'] ?? [], 'state', 'username');
+    ksort($states);
+    check($code === 200 && $states === ['1103_exp' => 'expired', '1103_lim' => 'limited', '1103_ok' => 'ok'], 'each service status read from the panel', $states);
+    check(($j['operator'] ?? '') === 'همراه اول' && ($j['vpn'] ?? null) === false, 'operator from the IP, VPN off', [$j['operator'] ?? null, $j['vpn'] ?? null]);
+    $t = array_map(fn($x) => $x['kind'] . ' ' . $x['host'] . ':' . $x['port'], $j['targets'] ?? []);
+    check($t === ['tls cdn.example.com:443', 'rough 45.10.165.144:443', 'tls node.example.net:8443', 'tls ws.example.org:2053'], 'configs become unique targets (same configs on 3 services counted once)', $t);
+    check(!preg_match('/11111111|22222222|secretpass/', $raw), 'no UUID or password reaches the browser');
+    [, $again] = diagApi($tok, 'start');
+    check(count(q("SELECT id FROM diag_report WHERE id_user = '1103'")) === 1 && count($again['targets']) === 4, 'reloading the page reuses the same test', $again);
+    [, $foreign] = diagApi(diagMakeToken('1103'), 'start', null, '185.10.10.10');
+    check(($foreign['vpn'] ?? null) === true, 'foreign IP → VPN on', $foreign['vpn'] ?? null);
+});
+
+scenario('50. Report: verdicts, stored row, admin report, one report per link', function () {
+    seedUser('1104', 0);
+    diagEnable('1104');
+    diagService('1104', '1104_ok');
+
+    mark();
+    [$start, $r, $tok] = diagRun('1104', DIAG_HEALTHY + ['targets' => allTargets('resolved')]);
+    check(($r['verdict']['code'] ?? '') === 'all_ok', 'everything reachable → all_ok', $r);
+    $row = one("SELECT * FROM diag_report WHERE nonce = ?", [diagVerifyToken($tok)['nonce']]);
+    check($row && $row['finished_at'] && $row['operator'] === 'همراه اول' && $row['ip_masked'] === '5.1.2.0/24' && (int)$row['dl_kbps'] === 20000, 'report stored with masked IP', $row);
+    $admin = calls('901');
+    check(anyText($admin, 'گزارش عیب‌یابی اتصال') && anyText($admin, 'همراه اول') && anyText($admin, 'cdn.example.com:443') && anyText($admin, '(تخمینی)'), 'admin gets the full report', texts($admin));
+    check(anyText(calls('1104'), 'نتیجهٔ عیب‌یابی'), 'user gets the verdict in the bot', texts(calls('1104')));
+    [, $again] = diagApi($tok, 'report', DIAG_HEALTHY + ['targets' => []]);
+    [, $restart] = diagApi($tok, 'start');
+    check(($again['error'] ?? '') === 'used' && ($restart['error'] ?? '') === 'used', 'a link gives only one report', [$again, $restart]);
+
+    $cases = [
+        'clock' => [array_merge(DIAG_HEALTHY, ['clock_skew_ms' => -300000, 'targets' => allTargets('resolved')]), '5.1.2.3'],
+        'vpn_on' => [DIAG_HEALTHY + ['targets' => allTargets('resolved')], '185.10.10.10'],
+        'no_internet' => [['inet_ir' => false, 'inet_foreign' => false, 'clock_skew_ms' => 0, 'targets' => allTargets('timeout', 5000)], '5.1.2.3'],
+        'intl_down' => [['inet_ir' => true, 'inet_foreign' => false, 'clock_skew_ms' => 0, 'targets' => allTargets('timeout', 5000)], '2.1.2.3'],
+        'servers_blocked' => [DIAG_HEALTHY + ['targets' => allTargets('timeout', 5000)], '5.1.2.3'],
+    ];
+    foreach ($cases as $want => [$body, $ip]) {
+        [, $r] = diagRun('1104', $body, $ip);
+        check(($r['verdict']['code'] ?? '') === $want, "→ $want", $r['verdict'] ?? $r);
+    }
+    // only the CDN config answers, the rest time out
+    $targets = [['id' => 0, 'outcome' => 'resolved', 'ms' => 90], ['id' => 1, 'outcome' => 'timeout', 'ms' => 5000], ['id' => 2, 'outcome' => 'timeout', 'ms' => 5000], ['id' => 3, 'outcome' => 'error', 'ms' => 4000]];
+    [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $targets], '2.1.2.3');
+    check(($r['verdict']['code'] ?? '') === 'use_config' && str_contains(implode(' ', $r['verdict']['advice']), 'ایرانسل') && str_contains(implode(' ', $r['verdict']['advice']), 'CDN-1'), 'some blocked → use CDN-1 on Irancell', $r['verdict'] ?? $r);
+    // Reality port refusing TLS quickly counts as reachable (rough test)
+    $targets = [['id' => 0, 'outcome' => 'timeout', 'ms' => 5000], ['id' => 1, 'outcome' => 'error', 'ms' => 300], ['id' => 2, 'outcome' => 'timeout', 'ms' => 5000], ['id' => 3, 'outcome' => 'timeout', 'ms' => 5000]];
+    [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $targets]);
+    check(($r['verdict']['code'] ?? '') === 'use_config' && str_contains(implode(' ', $r['verdict']['advice']), 'Reality-DE'), 'fast error on a Reality port = reachable (rough)', $r['verdict'] ?? $r);
+});
+
+scenario('51. Expired-only user is told to renew; never-connected user is sent to the tutorial', function () {
+    seedUser('1105', 0);
+    diagEnable('1105');
+    diagService('1105', '1105_exp', ['expire' => time() - 3600]);
+    mark();
+    [, $r] = diagRun('1105', DIAG_HEALTHY + ['targets' => allTargets('resolved')]);
+    check(($r['verdict']['code'] ?? '') === 'renew', 'expired → renew', $r);
+    check(in_array('extend_1105_exp', buttons(calls('1105')), true), 'bot message has the renew button', buttons(calls('1105')));
+
+    seedUser('1106', 0);
+    diagEnable('1106');
+    diagService('1106', '1106_new', ['online_at' => null]);
+    mark();
+    [, $r] = diagRun('1106', DIAG_HEALTHY + ['targets' => allTargets('resolved')], '5.1.2.3', '1106_new');
+    check(($r['verdict']['code'] ?? '') === 'never_connected' && in_array('helpbtn', buttons(calls('1106')), true), 'never connected → setup tutorial', [$r['verdict'] ?? $r, buttons(calls('1106'))]);
+});
+
+scenario('52. Limits: tests per hour, download and upload sizes', function () {
+    seedUser('1107', 0);
+    diagEnable('1107');
+    seedService('1107', '1107_s');
+    $codes = [];
+    for ($i = 0; $i < DIAG_MAX_PER_HOUR + 1; $i++) {
+        [, $j] = diagApi(diagMakeToken('1107'), 'start');
+        $codes[] = $j['ok'] ? 'ok' : $j['error'];
+    }
+    check(array_count_values($codes) === ['ok' => DIAG_MAX_PER_HOUR, 'rate' => 1], 'the 7th test in an hour is refused', $codes);
+    $tok = diagMakeToken('1107');
+    [$code, $body] = http('GET', diagBase() . '/diag.php?a=dl&n=300000&t=' . $tok);
+    [, $big] = http('GET', diagBase() . '/diag.php?a=dl&n=' . (DIAG_DL_MAX * 2) . '&t=' . $tok);
+    check($code === 200 && strlen($body) === 300000 && strlen($big) === DIAG_DL_MAX, 'download returns the asked size, capped', [strlen($body), strlen($big)]);
+    [, $ul] = diagApi($tok, 'ul', str_repeat('x', 250000));
+    check(($ul['bytes'] ?? 0) === 250000, 'upload counts received bytes', $ul);
+});
+
+scenario('53. Admin stats show tests per operator and failing servers', function () {
+    seedUser('1108', 0);
+    diagEnable('1108');
+    diagService('1108', '1108_s');
+    diagRun('1108', DIAG_HEALTHY + ['targets' => allTargets('timeout', 5000)], '5.1.2.3');
+    diagRun('1108', DIAG_HEALTHY + ['targets' => allTargets('resolved')], '2.1.2.3');
+    mark();
+    message(ADMIN, DIAG_STATS_BUTTON_TEXT);
+    $t = implode("\n", array_column(calls(ADMIN), 'text'));
+    check(str_contains($t, 'تعداد تست: 2') && str_contains($t, 'همراه اول: 1') && str_contains($t, 'ایرانسل: 1'), 'tests per operator', $t);
+    check(str_contains($t, 'cdn.example.com:443 | همراه اول: 1/1') && str_contains($t, 'cdn.example.com:443 | ایرانسل: 0/1'), 'per server × operator failures', $t);
 });
 
 // ---------------------------------------------------------------------------

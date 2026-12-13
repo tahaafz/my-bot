@@ -17,3 +17,6 @@ if (basename($_SERVER['SCRIPT_FILENAME'] ?? '') !== 'index.php') {
 $admin_ids = ['900'];
 $report_admin_id = '901';
 $receipt_admin_id = '902';
+// Connection troubleshooting page: links point at the local bot, ip-api is replaced by fake_panel.php
+$diag_base_url = dirname(getenv('E2E_BOT_URL') ?: 'http://127.0.0.1:18080/index.php');
+$diag_ipinfo_url = (getenv('E2E_PANEL_URL') ?: 'http://127.0.0.1:18082') . '/ipapi/{ip}';
