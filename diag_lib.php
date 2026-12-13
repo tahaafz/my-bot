@@ -332,22 +332,24 @@ function diagOperatorName(?int $asn, string $isp): string
 }
 
 // اپراتور از ip-api (سمت سرور، کش ۲۴ ساعته). خطا → فقط ip
-function diagIpInfo(string $ip): array
+function diagIpInfo(string $ip, bool $refresh = false): array
 {
     global $pdo, $diag_ipinfo_url;
     $info = ['ip' => $ip, 'ok' => false, 'country' => null, 'asn' => null, 'isp' => '', 'proxy' => false, 'hosting' => false, 'mobile' => false];
     if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
         return $info;
     }
-    try {
-        $st = $pdo->prepare("SELECT data FROM diag_ipinfo WHERE ip = ? AND fetched_at > ?");
-        $st->execute([$ip, time() - 86400]);
-        $cached = $st->fetchColumn();
-        if ($cached) {
-            $d = json_decode($cached, true);
-            if (is_array($d)) return $d;
+    if (!$refresh) {
+        try {
+            $st = $pdo->prepare("SELECT data FROM diag_ipinfo WHERE ip = ? AND fetched_at > ?");
+            $st->execute([$ip, time() - 86400]);
+            $cached = $st->fetchColumn();
+            if ($cached) {
+                $d = json_decode($cached, true);
+                if (is_array($d)) return $d;
+            }
+        } catch (Throwable $e) {
         }
-    } catch (Throwable $e) {
     }
     $tpl = !empty($diag_ipinfo_url) ? $diag_ipinfo_url
         : 'http://ip-api.com/json/{ip}?fields=status,countryCode,isp,org,as,mobile,proxy,hosting';
@@ -380,7 +382,7 @@ function diagVpnFromInfo(array $info): ?bool
 
 // ---------------------------------------------------------------- شروع و پایان تست
 
-function diagStart(array $tok, string $ip, string $ua): array
+function diagStart(array $tok, string $ip, string $ua, string $mode = ''): array
 {
     global $pdo;
     diagEnsureTables();
@@ -398,17 +400,25 @@ function diagStart(array $tok, string $ip, string $ua): array
         }
     }
     // Check the current connection on every start, including a reload of an unfinished test.
-    $info = diagIpInfo($ip);
+    $info = diagIpInfo($ip, $mode === 'retry');
     $vpn = diagVpnFromInfo($info);
-    if ($vpn === true) {
+    if ($vpn === true && $mode !== 'confirmed') {
         return ['ok' => false, 'error' => 'vpn_on'];
     }
-    if (!$row) {
+    // The user can confirm a false positive, but the network stays unverified.
+    if ($vpn === true) $vpn = null;
+    $network = [diagMaskIp($ip), $info['asn'], diagOperatorName($info['asn'], $info['isp']),
+        $info['country'], $vpn === null ? null : (int)$vpn];
+    if ($row) {
+        $pdo->prepare("UPDATE diag_report SET ip_masked = ?, asn = ?, operator = ?, country = ?, vpn = ?
+                       WHERE nonce = ? AND finished_at IS NULL")->execute([...$network, $tok['nonce']]);
+        $row['operator'] = $network[2];
+        $row['vpn'] = $vpn;
+    } else {
         [$services, $targets] = diagCollectServices($tok['uid'], $tok['service']);
         $pdo->prepare("INSERT IGNORE INTO diag_report (nonce, id_user, service, created_at, ip_masked, asn, operator, country, vpn, services, targets, ua)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-            ->execute([$tok['nonce'], $tok['uid'], $tok['service'] ?: null, time(), diagMaskIp($ip), $info['asn'],
-                diagOperatorName($info['asn'], $info['isp']), $info['country'], $vpn === null ? null : (int)$vpn,
+            ->execute([$tok['nonce'], $tok['uid'], $tok['service'] ?: null, time(), ...$network,
                 json_encode($services, JSON_UNESCAPED_UNICODE), json_encode($targets, JSON_UNESCAPED_UNICODE), mb_substr($ua, 0, 255)]);
         $st = $pdo->prepare("SELECT * FROM diag_report WHERE nonce = ?");
         $st->execute([$tok['nonce']]);
@@ -461,6 +471,9 @@ function diagVerdict(array $c): array
     $targets = $c['targets'] ?? [];
     $op = ($c['operator'] ?? '') !== '' && $c['operator'] !== 'نامشخص' ? $c['operator'] : 'اینترنت شما';
     $notes = [];
+    if (($c['vpn'] ?? null) === null) {
+        $notes[] = 'وضعیت VPN مشخص نیست. نتایج مربوط به مسیر فعلی اتصال شماست.';
+    }
     $bad = array_values(array_filter($services, fn($s) => in_array($s['state'], ['expired', 'limited', 'disabled'], true)));
     $okSvcs = array_values(array_filter($services, fn($s) => $s['state'] === 'ok'));
     foreach ($bad as $s) {
@@ -637,10 +650,6 @@ function diagFinish(array $tok, array $in): array
         'inet_ir' => array_key_exists('inet_ir', $in) ? diagBool($in['inet_ir']) : null,
         'inet_foreign' => array_key_exists('inet_foreign', $in) ? diagBool($in['inet_foreign']) : null,
     ];
-    // VPN نامشخص بود (ip-api جواب نداد) ولی سایت‌های ایرانی باز نشدند و خارجی باز شد: احتمالاً VPN روشن است
-    if (!$ctx['offline'] && $ctx['vpn'] === null && $ctx['inet_ir'] === false && $ctx['inet_foreign'] === true) {
-        $ctx['vpn'] = true;
-    }
     $verdict = diagVerdict($ctx);
     $pdo->prepare("UPDATE diag_report SET clock_skew_ms = ?, inet_ir = ?, inet_foreign = ?, verdict = ?, targets = ?, vpn = ? WHERE nonce = ?")
         ->execute([$ctx['clock_skew_ms'], $ctx['inet_ir'] === null ? null : (int)$ctx['inet_ir'], $ctx['inet_foreign'] === null ? null : (int)$ctx['inet_foreign'],
@@ -734,7 +743,7 @@ function diagStatsText(int $hours = 24): string
     global $pdo;
     diagEnsureTables();
     $since = time() - $hours * 3600;
-    $st = $pdo->prepare("SELECT operator, verdict, targets FROM diag_report WHERE created_at > ? AND finished_at IS NOT NULL");
+    $st = $pdo->prepare("SELECT operator, verdict, targets, vpn FROM diag_report WHERE created_at > ? AND finished_at IS NOT NULL");
     $st->execute([$since]);
     $rows = $st->fetchAll(PDO::FETCH_ASSOC);
     // A missing report can also mean the visitor closed the page.
@@ -749,7 +758,7 @@ function diagStatsText(int $hours = 24): string
         $op = $r['operator'] ?: 'نامشخص';
         $byOp[$op] = ($byOp[$op] ?? 0) + 1;
         $verdicts[$r['verdict'] ?: '?'] = ($verdicts[$r['verdict'] ?: '?'] ?? 0) + 1;
-        if ($r['verdict'] === 'vpn_on') continue; // با VPN روشن نتیجهٔ سرورها معتبر نیست
+        if ($r['vpn'] === null || (int)$r['vpn'] !== 0) continue; // مسیر نامطمئن وارد آمار کیفیت اپراتور نشود
         foreach (json_decode((string)$r['targets'], true) ?: [] as $t) {
             if (!isset($t['ok']) || $t['ok'] === null) continue;
             $k = $t['host'] . ':' . $t['port'] . ' | ' . $op;

@@ -44,20 +44,28 @@ global.fetch = async (url, opts) => {
 };
 const vm = require('node:vm');
 const calls = [];
-let warning = false;
+const visible = new Set();
+const controls = {};
 vm.runInNewContext(src, {
   window, performance, AbortController, setTimeout, clearTimeout,
   document: {getElementById(id) {
-    return {style:{}, classList:{add(){}, remove(){ if (id === 'vpnWarning') warning = true; }}};
+    return controls[id] ??= {style:{}, classList:{add(){visible.delete(id);}, remove(){visible.add(id);}}};
   }},
-  fetch: async url => {
-    calls.push(url);
-    return Response.json({ok:false, error:'vpn_on'});
+  fetch: async (url, opts) => {
+    calls.push([url, opts.body]);
+    return Response.json({ok:false, error:opts.body === 'confirmed' ? 'used' : 'vpn_on'});
   }
 });
-setImmediate(() => {
-  assert.equal(warning, true);
-  assert.deepEqual(calls, ['diag.php?a=start&t=test']);
-  console.log('VPN stops the test before any probes');
+const next = () => new Promise(resolve => setImmediate(resolve));
+(async () => {
+  await next();
+  assert.ok(visible.has('vpnWarning') && !visible.has('vpnConfirm'));
+  controls.vpnRetry.onclick();
+  await next();
+  assert.ok(visible.has('vpnConfirm'));
+  controls.vpnConfirm.onclick();
+  await next();
+  assert.deepEqual(calls, ['', 'retry', 'confirmed'].map(mode => ['diag.php?a=start&t=test',mode]));
+  console.log('VPN warning, recheck and confirmation passed');
   vm.runInThisContext(src);
-});
+})();

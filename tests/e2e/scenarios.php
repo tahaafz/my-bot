@@ -1359,6 +1359,20 @@ scenario('49. Start: service status, operator and test targets without secrets',
     check($after['ok'] && $after['vpn'] === false && count($after['targets']) === 6, 'same token works after VPN is turned off');
     [, $reload] = diagApi($retry, 'start', null, '185.10.10.10');
     check($reload['error'] === 'vpn_on', 'reload checks current IP');
+    q("UPDATE diag_report SET vpn = 1 WHERE nonce = ?", [diagVerifyToken($retry)['nonce']]);
+    [, $resumed] = diagApi($retry, 'start', 'retry', '2.1.2.3');
+    check($resumed['vpn'] === false && $resumed['operator'] === 'ایرانسل', 'resuming replaces stale network details');
+    q("UPDATE diag_ipinfo SET data = ? WHERE ip = '5.1.2.3'", [json_encode(['ok'=>true, 'country'=>'IR', 'proxy'=>true])]);
+    $cached = diagMakeToken('1103');
+    [, $warning] = diagApi($cached, 'start');
+    [, $fresh] = diagApi($cached, 'start', 'retry');
+    check($warning['error'] === 'vpn_on' && $fresh['vpn'] === false, 'explicit retry bypasses stale proxy cache');
+    $uncertain = diagMakeToken('1103');
+    [, $still] = diagApi($uncertain, 'start', 'retry', '37.10.10.10');
+    [, $confirmed] = diagApi($uncertain, 'start', 'confirmed', '37.10.10.10');
+    check($still['error'] === 'vpn_on' && $confirmed['ok'] && $confirmed['vpn'] === null, 'confirmed false positive stays unverified');
+    [, $result] = diagApi($uncertain, 'report', ['inet_ir'=>false, 'inet_foreign'=>true, 'targets'=>allTargets('resolved')]);
+    check($result['verdict']['code'] !== 'vpn_on' && !empty($result['verdict']['notes']), 'failed domestic probes alone cannot declare VPN on');
 });
 
 scenario('50. Report: verdicts, stored row, admin report, one report per link', function () {
@@ -1380,7 +1394,6 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
 
     $cases = [
         'clock' => [array_merge(DIAG_HEALTHY, ['clock_skew_ms' => -300000, 'targets' => allTargets('resolved')]), '5.1.2.3'],
-        'vpn_on' => [['inet_ir' => false, 'inet_foreign' => true, 'targets' => allTargets('resolved')], '8.8.8.8'],
         'no_internet' => [['inet_ir' => false, 'inet_foreign' => false, 'clock_skew_ms' => 0, 'targets' => allTargets('timeout', 5000)], '5.1.2.3'],
         'intl_down' => [['inet_ir' => true, 'inet_foreign' => false, 'clock_skew_ms' => 0, 'targets' => allTargets('timeout', 5000)], '2.1.2.3'],
         'servers_blocked' => [DIAG_HEALTHY + ['targets' => allTargets('timeout', 5000)], '5.1.2.3'],

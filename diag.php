@@ -32,7 +32,8 @@ if ($action !== '') {
             diagJson(['t' => (int)round(microtime(true) * 1000)]);
         case 'start':
             if ($_SERVER['REQUEST_METHOD'] !== 'POST') diagJson(['ok' => false, 'error' => 'method'], 405);
-            diagJson(diagStart($tok, diagClientIp(), (string)($_SERVER['HTTP_USER_AGENT'] ?? '')));
+            $mode = file_get_contents('php://input', false, null, 0, 32);
+            diagJson(diagStart($tok, diagClientIp(), (string)($_SERVER['HTTP_USER_AGENT'] ?? ''), (string)$mode));
         case 'report':
             if ($_SERVER['REQUEST_METHOD'] !== 'POST') diagJson(['ok' => false, 'error' => 'method'], 405);
             $in = json_decode((string)file_get_contents('php://input', false, null, 0, 65536), true);
@@ -80,6 +81,7 @@ h1{font-size:20px;margin:8px 0 4px}
 .verdict ul{margin:6px 0 0;padding-inline-start:20px}
 .note{background:var(--soft);border-radius:10px;padding:8px 12px;font-size:13px;margin-top:8px}
 .btn{display:block;text-align:center;background:var(--acc);color:#fff;text-decoration:none;border-radius:10px;padding:10px;margin-top:10px;font-weight:bold}
+button.btn{width:100%;border:0;font:inherit;cursor:pointer}
 .hidden{display:none}
 .small{font-size:12px;color:var(--muted)}
 </style>
@@ -97,9 +99,10 @@ h1{font-size:20px;margin:8px 0 4px}
 
   <div id="app" <?= $allowed ? '' : 'hidden' ?>>
     <div class="card hidden" id="vpnWarning" role="alert">
-      <h2>اول VPN یا پروکسی را خاموش کنید</h2>
-      <p>به نظر می‌رسد VPN یا پروکسی روشن است. برای تست با اینترنت خودتان، آن را خاموش کنید و بعد دکمهٔ زیر را بزنید.</p>
-      <a class="btn" href="">خاموش کردم، دوباره بررسی کن</a>
+      <h2 id="vpnTitle">اول VPN یا پروکسی را خاموش کنید</h2>
+      <p id="vpnText">به نظر می‌رسد VPN یا پروکسی روشن است. برای تست با اینترنت خودتان، آن را خاموش کنید و بعد دکمهٔ زیر را بزنید.</p>
+      <button type="button" class="btn" id="vpnRetry">خاموش کردم، دوباره بررسی کن</button>
+      <button type="button" class="btn hidden" id="vpnConfirm">VPN خاموش است، تست را شروع کن</button>
     </div>
     <div class="card" id="progressCard">
       <div id="stage">در حال آماده‌سازی…</div>
@@ -266,14 +269,35 @@ h1{font-size:20px;margin:8px 0 4px}
     } while (now() < deadline);
     return {ok:false};
   }
-  stage('بررسی اتصال و وضعیت VPN…', 5);
-  jsonRequest('start', {method:'POST', cache:'no-store'}, 60000).then(function(j){
+  async function start(mode){
+    $('vpnWarning').classList.add('hidden');
+    show('progressCard');
+    stage('بررسی اتصال و وضعیت VPN…', 5);
+    var j;
+    try {
+      j = await jsonRequest('start', {method:'POST', cache:'no-store', body:mode}, 60000);
+    } catch (e) {
+      $('vpnTitle').textContent = 'اتصال برقرار نشد';
+      $('vpnText').textContent = 'چند ثانیه صبر کنید تا اینترنت وصل شود و دوباره بررسی کنید.';
+      $('vpnRetry').textContent = 'بررسی دوباره';
+      $('vpnConfirm').classList.add('hidden');
+      $('progressCard').classList.add('hidden');
+      show('vpnWarning');
+      return;
+    }
     if (j.error === 'vpn_on' || j.vpn === true) {
+      if (mode === 'retry') {
+        $('vpnTitle').textContent = 'وضعیت VPN قطعی نیست';
+        $('vpnText').textContent = 'آدرس اینترنت شما هنوز خارجی یا مربوط به پروکسی تشخیص داده می‌شود. اگر VPN و پروکسی خاموش‌اند، می‌توانید تست را ادامه دهید.';
+        $('vpnRetry').textContent = 'بررسی دوباره';
+        show('vpnConfirm');
+      }
       $('intro').classList.add('hidden');
       $('progressCard').classList.add('hidden');
       show('vpnWarning');
       return;
     }
+    res.offline = false;
     deadline = now() + j.remaining_seconds * 1000;
     if (!j.ok) {
       var m = {used:'این لینک قبلاً استفاده شده؛ از ربات لینک جدید بگیرید.', rate:'تعداد تست‌ها زیاد است؛ یک ساعت دیگر دوباره امتحان کنید.', denied:'دسترسی ندارید؛ از ربات دوباره لینک بگیرید.'};
@@ -326,7 +350,13 @@ h1{font-size:20px;margin:8px 0 4px}
       stage('تست تمام شد.', 100); show('back');
       el.scrollIntoView({behavior:'smooth', block:'start'});
     });
-  }).catch(function(){ fail('ارتباط با سرور قطع شد؛ دوباره امتحان کنید.'); });
+  }
+  function run(mode){
+    start(mode).catch(function(){ fail('ارتباط با سرور قطع شد؛ دوباره امتحان کنید.'); });
+  }
+  $('vpnRetry').onclick = function(){ run('retry'); };
+  $('vpnConfirm').onclick = function(){ run('confirmed'); };
+  run('');
 })();
 </script>
 </body>
