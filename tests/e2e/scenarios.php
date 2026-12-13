@@ -861,7 +861,7 @@ scenario('34. Same queued-renewal tap delivered twice (Telegram retry or double 
     callback('1036', 'confirmdeferred-p1', $updateId);
     callback('1036', 'confirmdeferred-p1', $updateId);
     check((int)user('1036')['Balance'] === 400000, 'same update processed once: charged once', user('1036')['Balance']);
-    check(count(array_filter(calls('901'), fn($c) => str_contains((string)($c['params']['text'] ?? ''), 'تمدید در پایان دوره ثبت شد'))) === 1, 'admin told once');
+    check(count(array_filter(calls('1201211766'), fn($c) => str_contains((string)($c['params']['text'] ?? ''), 'تمدید در پایان دوره ثبت شد'))) === 1, 'admin told once');
 
     openReplaceInvoice('1037', 'svc1037', 600000);
     mark();

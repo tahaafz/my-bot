@@ -2996,6 +2996,13 @@ if ($text == $datatextbot['text_Add_Balance']) {
         step('home', $from_id);
     }
     if ($datain == "cart_to_offline") {
+        // تا رسید قبلی بررسی نشده، واریزی جدید ممکن نیست
+        $pendingReceipts = pendingCartReceipts((string)$from_id);
+        if ($pendingReceipts !== []) {
+            sendmessage($from_id, pendingCartReceiptMessage($pendingReceipts[0]), $keyboard, 'HTML');
+            step('home', $from_id);
+            return;
+        }
         $PaySetting = select("PaySetting", "ValuePay", "NamePay", "CartDescription", "select")['ValuePay'];
         $Processing_value = number_format($user['Processing_value']);
         $cardSettings = trustedCardSettings((int)$user['trusteduser']);
@@ -3412,6 +3419,12 @@ if (!empty($setting['Channel_Report'])) {
         sendmessage($from_id, $textbotlang['users']['Balance']['Invalid-receipt'], null, 'HTML');
         return;
     }
+    $pendingReceipts = pendingCartReceipts((string)$from_id);
+    if ($pendingReceipts !== []) {
+        sendmessage($from_id, pendingCartReceiptMessage($pendingReceipts[0]), $keyboard, 'HTML');
+        step('home', $from_id);
+        return;
+    }
     $dateacc = date('Y/m/d H:i:s');
     $randomString = bin2hex(random_bytes(5));
     $payment_Status = "Unpaid";
@@ -3448,8 +3461,10 @@ if (!empty($setting['Channel_Report'])) {
 
 توضیحات: $caption
 ✍️ در صورت درست بودن رسید پرداخت را تایید نمایید.";
+    // تراستد یوزرهای ۱، ۱۱ و ۱۳: پیام «یک واریز جدید برای کارت تراستد شما» ارسال نشود
+    $skipTrustedReceiptLevels = [1, 11, 13];
     sendReceiptToTrustedUser(
-        $trustedCardOwnerId,
+        in_array((int)$user['trusteduser'], $skipTrustedReceiptLevels, true) ? '' : $trustedCardOwnerId,
         $photoid,
         $randomString,
         (string)$from_id,

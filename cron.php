@@ -48,3 +48,6 @@ foreach($rows as $row) {
 }
 #-------------[ Remove the test user if the user is inactive ]-------------#
 
+
+#-------------[ Hourly admin reminder for unreviewed card receipts ]-------------#
+require_once __DIR__ . '/admin_receipt_remind.php';

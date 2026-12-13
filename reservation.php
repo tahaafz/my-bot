@@ -1015,7 +1015,6 @@ function deferredRenewalInsertQueued(string $userId, string $serviceUsername, ar
 
 function deferredRenewalAfterQueued(array $userRow, string $serviceUsername, array $product, int $price, int $id): array
 {
-    global $report_admin_id;
     $userId = (string)$userRow['id'];
     reservationClearPending($userId, ['renew', 'renew_deferred'], $serviceUsername);
     update("user", "Processing_value_one", "none", "id", $userId);
@@ -1026,10 +1025,9 @@ function deferredRenewalAfterQueued(array $userRow, string $serviceUsername, arr
             [['text' => '🏠 بازگشت به اطلاعات سرویس', 'callback_data' => 'product_' . $serviceUsername]],
         ]
     ]), 'HTML');
-    if (!empty($report_admin_id)) {
-        $tg = htmlspecialchars((string)($userRow['username'] ?? ''), ENT_QUOTES, 'UTF-8');
-        sendmessage($report_admin_id, "⏳ تمدید در پایان دوره ثبت شد\n\n🪪 آیدی: <code>{$userId}</code> @{$tg}\n👤 نام کاربری پنل: <code>{$svc}</code>\n🛍 محصول: " . htmlspecialchars((string)($product['name_product'] ?? ''), ENT_QUOTES, 'UTF-8') . "\n💰 مبلغ: " . number_format($price) . " تومان", null, 'HTML');
-    }
+    // همان گیرنده‌ی پیام «🔄 کاربر در حال تمدید سرویس است...»
+    $tg = htmlspecialchars((string)($userRow['username'] ?? ''), ENT_QUOTES, 'UTF-8');
+    sendmessage('1201211766', "⏳ تمدید در پایان دوره ثبت شد\n\n🪪 آیدی: <code>{$userId}</code> @{$tg}\n👤 نام کاربری پنل: <code>{$svc}</code>\n🛍 محصول: " . htmlspecialchars((string)($product['name_product'] ?? ''), ENT_QUOTES, 'UTF-8') . "\n💰 مبلغ: " . number_format($price) . " تومان", null, 'HTML');
     return ['ok' => true, 'id' => $id];
 }
 

@@ -526,3 +526,53 @@ function supportMessageIsNavigation($update, string $text, array $menuTexts): bo
     }
     return false;
 }
+
+// رسید کارت‌به‌کارتی که هنوز منتظر بررسی ادمین است (رسیدهای خیلی قدیمی‌تر از PENDING_CART_RECEIPT_MAX_AGE نادیده گرفته می‌شوند)
+const PENDING_CART_RECEIPT_MAX_AGE = 7 * 86400;
+
+function pendingCartReceipts(?string $userId = null): array
+{
+    global $pdo;
+    $sql = "SELECT id_user, id_order, time, price FROM Payment_report WHERE Payment_Method = 'cart to cart' AND payment_Status = 'Unpaid'";
+    $params = [];
+    if ($userId !== null) {
+        $sql .= " AND id_user = ?";
+        $params[] = $userId;
+    }
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
+    $threshold = time() - PENDING_CART_RECEIPT_MAX_AGE;
+    $pending = [];
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+        $ts = pendingCartReceiptTimestamp((string)($row['time'] ?? ''));
+        if ($ts >= $threshold) {
+            $row['ts'] = $ts;
+            $pending[] = $row;
+        }
+    }
+    return $pending;
+}
+
+function pendingCartReceiptTimestamp(string $value): int
+{
+    $value = trim($value);
+    if ($value === '') {
+        return 0;
+    }
+    if (ctype_digit($value)) {
+        return (int)$value;
+    }
+    foreach (['Y/m/d H:i:s', 'Y/m/d h:i:s', 'Y-m-d H:i:s'] as $format) {
+        $dt = DateTime::createFromFormat($format, $value);
+        if ($dt instanceof DateTime) {
+            return $dt->getTimestamp();
+        }
+    }
+    $ts = strtotime($value);
+    return $ts === false ? 0 : $ts;
+}
+
+function pendingCartReceiptMessage(array $receipt): string
+{
+    return "⏳ رسید قبلی شما هنوز در انتظار بررسی ادمین است.\n\n🛒 کد پیگیری: <code>{$receipt['id_order']}</code>\n💸 مبلغ: " . number_format((int)$receipt['price']) . " تومان\n\nتا زمانی که این رسید بررسی نشده، امکان ارسال واریزی جدید وجود ندارد.";
+}
