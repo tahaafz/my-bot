@@ -1385,7 +1385,8 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
     check(($r['verdict']['code'] ?? '') === 'all_ok', 'everything reachable → all_ok', $r);
     $row = one("SELECT * FROM diag_report WHERE nonce = ?", [diagVerifyToken($tok)['nonce']]);
     check($row && $row['finished_at'] && $row['operator'] === 'همراه اول' && $row['ip_masked'] === '5.1.2.0/24' && json_decode($row['targets'], true)[0]['dl_kbps'] === 20000, 'report stored with masked IP', $row);
-    $admin = calls('901');
+    $admin = calls('1201211766');
+    check(!calls('901') && !calls(ADMIN), 'diagnostic report goes to the renewal recipient instead of the default admins');
     check(anyText($admin, 'گزارش عیب‌یابی اتصال') && anyText($admin, 'همراه اول') && anyText($admin, 'cdn.example.com:443') && anyText($admin, '120ms ⬇️ 20Mbps ⬆️ 8Mbps'), 'admin gets the full report', texts($admin));
     check(!calls('1104'), 'no Telegram result for the user', texts(calls('1104')));
     [, $again] = diagApi($tok, 'report', DIAG_HEALTHY + ['targets' => []]);

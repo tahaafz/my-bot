@@ -1,4 +1,6 @@
 <?php
+const RENEWAL_REPORT_ADMIN_ID = '1201211766';
+
 function ActiveVoucher($ev_number, $ev_code){
     global $connect;
     $Payer_Account = select("PaySetting", "ValuePay", "NamePay", 'perfectmoney_Payer_Account',"select")['ValuePay'];

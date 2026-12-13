@@ -446,7 +446,7 @@ function performServiceRenewal(array $userRow, array $nameloc, array $product, a
 ✅ وضعیت بعد از تمدید :
 • حجم کل جدید : {$afterLimitGB} گیگ
 • انقضا جدید : $afterExpire";
-    sendmessage('1201211766', $text_report, null, 'HTML');
+    sendmessage(RENEWAL_REPORT_ADMIN_ID, $text_report, null, 'HTML');
     return true;
 }
 

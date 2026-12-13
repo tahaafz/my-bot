@@ -788,13 +788,13 @@ function diagAdminReport(array $row, array $ctx, array $verdict): string
 
 function diagNotify(array $row, array $ctx, array $verdict): void
 {
-    global $report_admin_id, $admin_ids;
     $text = diagAdminReport($row, $ctx, $verdict);
-    $to = !empty($report_admin_id) ? $report_admin_id : ($admin_ids[0] ?? null);
-    if ($to) sendmessage($to, $text, null, 'HTML');
+    sendmessage(RENEWAL_REPORT_ADMIN_ID, $text, null, 'HTML');
     try {
         $setting = select("setting", "Channel_Report");
-        if (!empty($setting['Channel_Report'])) sendmessage($setting['Channel_Report'], $text, null, 'HTML');
+        if (!empty($setting['Channel_Report']) && (string)$setting['Channel_Report'] !== RENEWAL_REPORT_ADMIN_ID) {
+            sendmessage($setting['Channel_Report'], $text, null, 'HTML');
+        }
     } catch (Throwable $e) {
     }
 }
