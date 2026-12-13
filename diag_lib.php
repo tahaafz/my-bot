@@ -10,8 +10,8 @@ const DIAG_MAX_SERVICES = 5;
 const DIAG_MAX_TARGETS = 6;
 const DIAG_HIGH_PING_MS = 350;
 const DIAG_PING_SPREAD_MS = 200;
-const DIAG_LOW_DL_KBPS = 2000;
-const DIAG_LOW_UL_KBPS = 500;
+const DIAG_LOW_DL_KBPS = 16000;
+const DIAG_LOW_UL_KBPS = 6000;
 const DIAG_CLOCK_LIMIT_MS = 60000;
 
 const DIAG_OPERATORS = [
@@ -474,44 +474,53 @@ function diagFaNumber($value): string
     ]);
 }
 
-// A missed deadline is evidence of a stalled transfer, never a measured zero.
-function diagTransferSummary(array $routes, array $counts, int $total): ?array
+// Compare each direction separately. A timeout is not a measured speed.
+function diagTransferSummary(array $routes, array $counts, int $total, bool $direct): ?array
 {
-    $affected = [];
+    if ($total < 2) return null;
+    $slowDirections = [];
+    $timeouts = [];
     $details = [];
-    $timedOnly = true;
-    foreach (['ul' => 'آپلود', 'dl' => 'دانلود'] as $dir => $label) {
+    foreach (['dl' => 'دانلود', 'ul' => 'آپلود'] as $dir => $label) {
         $slow = $counts['slow_' . $dir] ?? 0;
-        $timeouts = $counts[$dir . '_timeout'] ?? 0;
-        if ($total < 2 || ($slow + $timeouts) * 2 <= $total) continue;
-        $affected[$dir] = $label;
-        if ($timeouts) {
-            $details[] = "$label در " . diagFaNumber($timeouts) . ' مسیر از ' . diagFaNumber($total) . ' مسیر به مهلت ۶ ثانیه‌ای هر فایل رسید و کامل نشد.';
-        }
+        $late = $counts[$dir . '_timeout'] ?? 0;
+        $values = array_filter(array_column($routes, $dir . '_kbps'));
+        $complete = count($values);
+        if ($slow * 2 > $total) $slowDirections[$dir] = $label;
+        if (($slow + $late) * 2 > $total && $late) $timeouts[$dir] = $label;
         if ($slow) {
-            $timedOnly = false;
-            $values = array_filter(array_column($routes, $dir . '_kbps'));
-            $range = diagFaNumber(round(min($values) / 1000, 3));
-            if (max($values) !== min($values)) $range .= ' تا ' . diagFaNumber(round(max($values) / 1000, 3));
-            $details[] = "$label در " . diagFaNumber($slow) . " مسیر کند بود. سرعت ثبت‌شده در تست‌های کامل $range مگابیت‌برثانیه بود.";
+            $n = diagFaNumber($slow);
+            $measured = diagFaNumber($complete);
+            $scope = $slow === $complete ? "هر $measured تست کامل" : "$n تست از $measured تست کامل";
+            if ($complete === 1) $scope = 'تنها تست کامل';
+            $detail = "سرعت $label در $scope پایین بود.";
+            if ($slow === $complete) {
+                $peak = diagFaNumber(round(max($values) / 1000, 3));
+                $detail .= " بیشترین سرعت ثبت‌شده $peak مگابیت‌برثانیه بود.";
+            }
+            $details[] = $detail;
+        }
+        if ($late) {
+            $details[] = "$label در " . diagFaNumber($late) . ' مسیر از ' . diagFaNumber($total) . ' مسیر در مهلت ۶ ثانیه‌ای کامل نشد.';
         }
     }
-    if (!$affected) return null;
-    $both = count($affected) === 2;
-    $upload = isset($affected['ul']);
-    $label = implode(' و ', $affected);
-    $title = $timedOnly ? "$label در بیشتر مسیرها کامل نشد" : "$label اینترنت شما در این تست ضعیف بود";
-    $code = $both ? 'slow_both' : ($timedOnly ? 'timeout' : 'slow_' . array_key_first($affected));
-    if (!$both) {
-        $other = $upload ? 'dl_kbps' : 'ul_kbps';
-        $complete = count(array_filter(array_column($routes, $other)));
-        if ($complete * 2 > $total) {
-            $details[] = ($upload ? 'دانلود' : 'آپلود') . ' در ' . diagFaNumber($complete) . ' مسیر کامل شد. مشکل بیشتر در ' . $label . ' دیده می‌شود.';
+    if (!$slowDirections && !$timeouts) return null;
+    if ($slowDirections) {
+        $code = count($slowDirections) === 2 ? 'slow_both' : 'slow_' . array_key_first($slowDirections);
+        $label = implode(' و ', $slowDirections);
+        $title = $direct ? "سرعت $label اینترنت شما پایین است" : "سرعت $label در اتصال فعلی پایین است";
+        $stalled = array_diff_key($timeouts, $slowDirections);
+        if ($stalled) $title .= ' و ' . implode(' و ', $stalled) . ' هم کند یا ناتمام بود';
+        if ($direct) {
+            $details[] = 'کندی در بیشتر مسیرها دیده شد. احتمالاً مشکل از اینترنت شماست. برای مقایسه، همین تست را با وای‌فای یا سیم‌کارت دیگری تکرار کنید.';
+        } else {
+            $details[] = 'برای بررسی اینترنت خودتان، تست را بدون VPN یا پروکسی تکرار کنید.';
         }
+    } else {
+        $code = 'timeout';
+        $title = implode(' و ', $timeouts) . ' در بیشتر مسیرها کند یا ناتمام بود';
+        $details[] = 'برای انتقال‌های ناتمام سرعت دقیق مشخص نیست. همین تست را با اینترنت دیگری تکرار کنید.';
     }
-    $details[] = $both ? 'انتقال فایل‌های دیگر را متوقف کنید و همین تست را با اینترنت دیگری تکرار کنید.'
-        : ($upload ? 'ارسال فایل و پشتیبان‌گیری خودکار را متوقف کنید و با وای‌فای یا سیم‌کارت دیگری تست بگیرید.'
-                   : 'دانلودهای هم‌زمان را متوقف کنید و با وای‌فای یا سیم‌کارت دیگری تست بگیرید.');
     return [$code, $title, $details];
 }
 
@@ -539,12 +548,13 @@ function diagVerdict(array $c): array
         ?: ($a['ping_ms'] ?? 60000) <=> ($b['ping_ms'] ?? 60000));
     $counts = [];
     $healthy = [];
+    $routeNotes = [];
     if (!empty($c['offline'])) $notes[] = 'مرورگر هنگام تست قطع شبکه را گزارش کرد.';
     foreach ($okT as $t) {
         $issues = diagQuality($t);
         foreach ($issues as $code => $text) $counts[$code] = ($counts[$code] ?? 0) + 1;
         if ($issues) {
-            $notes[] = '«' . $t['label'] . '» — ' . implode('، ', $issues);
+            $routeNotes[] = '«' . $t['label'] . '» — ' . implode('، ', $issues);
         } elseif (empty($t['dl_kbps']) || empty($t['ul_kbps'])) {
             $notes[] = 'تست سرعت «' . $t['label'] . '» کامل نشد.';
         } else {
@@ -556,7 +566,7 @@ function diagVerdict(array $c): array
     }
     $okLabels = implode('، ', array_slice($healthy, 0, 3));
 
-    $v = fn($code, $title, $advice) => ['code' => $code, 'title' => $title, 'advice' => $advice, 'notes' => $notes];
+    $v = fn($code, $title, $advice) => ['code' => $code, 'title' => $title, 'advice' => $advice, 'notes' => array_merge($notes, $routeNotes)];
 
     if (($c['vpn'] ?? null) === true) {
         return $v('vpn_on', 'VPN یا پروکسی روشن است', ['تست باید بدون VPN انجام شود. VPN (یا هر فیلترشکن دیگری) را کامل خاموش کنید و دوباره از ربات لینک تست بگیرید.']);
@@ -594,8 +604,12 @@ function diagVerdict(array $c): array
     }
     if ($counts) {
         $measured = count($okT) + count($badT);
-        $summary = diagTransferSummary($okT, $counts, $measured);
-        if ($summary) return $v(...$summary);
+        $summary = diagTransferSummary($okT, $counts, $measured, ($c['vpn'] ?? null) === false);
+        if ($summary) {
+            // The page already lists every route. Keep the final diagnosis concise.
+            [$code, $title, $advice] = $summary;
+            return compact('code', 'title', 'advice', 'notes');
+        }
         $titles = [
             'unstable' => 'ارتباط با چند سرور ناپایدار بود',
             'high_ping' => 'پینگ چند سرور بالاست',
@@ -713,7 +727,11 @@ function diagFinish(array $tok, array $in): array
             $ctx['vpn'] === null ? null : (int)$ctx['vpn'], $tok['nonce']]);
     $row = array_merge($row, ['clock_skew_ms' => $ctx['clock_skew_ms']]);
     diagNotify($row, $ctx, $verdict);
-    return ['ok' => true, 'verdict' => $verdict, 'targets' => array_map(fn($t) => ['label' => $t['label'], 'ok' => $t['ok'], 'ping_ms' => $t['ping_ms'], 'dl_kbps' => $t['dl_kbps'], 'ul_kbps' => $t['ul_kbps']], $targets)];
+    return ['ok' => true, 'verdict' => $verdict, 'targets' => array_map(fn($t) => [
+        'label' => $t['label'], 'ok' => $t['ok'], 'ping_ms' => $t['ping_ms'],
+        'dl_kbps' => $t['dl_kbps'], 'ul_kbps' => $t['ul_kbps'],
+        'issues' => $t['ok'] ? array_keys(diagQuality($t)) : [],
+    ], $targets)];
 }
 
 // ---------------------------------------------------------------- گزارش‌ها

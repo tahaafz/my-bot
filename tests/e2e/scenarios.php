@@ -1241,7 +1241,7 @@ function diagRun(string $uid, array $report, string $ip = '5.1.2.3', string $svc
 }
 function allTargets(string $outcome, int $ms = 120): array
 {
-    return array_map(fn($i) => ['id' => $i, 'outcome' => $outcome, 'ping_ms' => $ms, 'dl_kbps' => 20000, 'ul_kbps' => 5000], range(0, 5));
+    return array_map(fn($i) => ['id' => $i, 'outcome' => $outcome, 'ping_ms' => $ms, 'dl_kbps' => 20000, 'ul_kbps' => 8000], range(0, 5));
 }
 const DIAG_HEALTHY = ['clock_skew_ms' => 1200, 'inet_ir' => true, 'inet_foreign' => true];
 
@@ -1386,7 +1386,7 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
     $row = one("SELECT * FROM diag_report WHERE nonce = ?", [diagVerifyToken($tok)['nonce']]);
     check($row && $row['finished_at'] && $row['operator'] === 'همراه اول' && $row['ip_masked'] === '5.1.2.0/24' && json_decode($row['targets'], true)[0]['dl_kbps'] === 20000, 'report stored with masked IP', $row);
     $admin = calls('901');
-    check(anyText($admin, 'گزارش عیب‌یابی اتصال') && anyText($admin, 'همراه اول') && anyText($admin, 'cdn.example.com:443') && anyText($admin, '120ms ⬇️ 20Mbps ⬆️ 5Mbps'), 'admin gets the full report', texts($admin));
+    check(anyText($admin, 'گزارش عیب‌یابی اتصال') && anyText($admin, 'همراه اول') && anyText($admin, 'cdn.example.com:443') && anyText($admin, '120ms ⬇️ 20Mbps ⬆️ 8Mbps'), 'admin gets the full report', texts($admin));
     check(anyText(calls('1104'), 'نتیجهٔ عیب‌یابی'), 'user gets the verdict in the bot', texts(calls('1104')));
     [, $again] = diagApi($tok, 'report', DIAG_HEALTHY + ['targets' => []]);
     [, $restart] = diagApi($tok, 'start');
@@ -1423,6 +1423,33 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
         [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
         check($r['verdict']['code'] === $code, "majority quality warning: $code", $r);
     }
+    // Support case: one fast download, five slow downloads and five slow completed uploads.
+    $routes = allTargets('resolved');
+    foreach ([21240, 15360, 4440, 12950, 11700, 9630] as $i => $dl) {
+        $routes[$i]['ping_ms'] = [52, 55, 276, 71, 59, 70][$i];
+        $routes[$i]['dl_kbps'] = $dl;
+        $routes[$i]['ul_kbps'] = [1570, 1580, null, 1420, 790, 1800][$i];
+        if ($i === 2) $routes[$i]['ul_status'] = 'timeout';
+    }
+    mark();
+    [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
+    $summary = implode(' ', $r['verdict']['advice']);
+    check($r['verdict']['code'] === 'slow_both' && str_contains($summary, '۵ تست از ۶ تست کامل پایین بود')
+        && str_contains($summary, 'هر ۵ تست کامل پایین بود') && str_contains($summary, 'مشکل از اینترنت شماست')
+        && !str_contains($summary, 'کانفیگ'), 'widespread slowdown is diagnosed with actual counts', $r['verdict']);
+    check(anyText(calls('1104'), 'مشکل از اینترنت شماست'), 'Telegram shows the same likely cause');
+    check(!str_contains($summary, 'زیر ') && !anyText(calls('1104'), 'زیر ') && str_contains($summary, '۱٫۸ مگابیت'), 'show measured speeds without reporting cutoffs');
+    $border = array_map(fn($t) => ['dl_kbps'=>16000, 'ul_kbps'=>6000] + $t, allTargets('resolved'));
+    [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $border]);
+    check($r['verdict']['code'] === 'all_ok', '16 and 6 Mbps are not below the thresholds');
+    $below = array_map(fn($t) => ['ul_kbps'=>5999] + $t, $border);
+    [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $below]);
+    check($r['verdict']['code'] === 'slow_ul' && $r['targets'][0]['issues'] === ['slow_ul'], 'upload below 6 Mbps is flagged for the page and verdict');
+    for ($i = 0; $i < 3; $i++) $border[$i]['dl_kbps'] = 15999;
+    [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $border]);
+    check($r['verdict']['code'] === 'route_quality', 'half of routes cannot establish a connection-wide diagnosis');
+    [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes], '8.8.8.8');
+    check(!str_contains(implode(' ', $r['verdict']['advice']), 'مشکل از اینترنت شماست'), 'unverified VPN status limits attribution');
     // Five incomplete uploads, one at 0.48 Mbps, and one incomplete download.
     $routes = allTargets('resolved');
     foreach ([10870, 16680, null, 13440, 8080, 3670] as $i => $dl) {
@@ -1434,9 +1461,11 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
     mark();
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
     $summary = implode(' ', $r['verdict']['advice']);
-    check($r['verdict']['code'] === 'slow_ul' && str_contains($summary, '۵ مسیر از ۶') && str_contains($summary, '۰٫۴۸')
-        && str_contains($summary, 'دانلود در ۵ مسیر'), 'upload is isolated from successful downloads', $r['verdict']);
-    check(anyText(calls('1104'), 'آپلود اینترنت شما') && !anyText(calls('1104'), 'پشتیبانی'), 'specific diagnosis reaches Telegram');
+    check($r['verdict']['code'] === 'slow_dl' && str_contains($summary, '۵ مسیر از ۶') && str_contains($summary, '۰٫۴۸')
+        && str_contains($summary, 'دانلود در ۴ تست از ۵'), 'measured download weakness and upload timeouts are both shown', $r['verdict']);
+    check(anyText(calls('1104'), 'آپلود') && !anyText(calls('1104'), 'پشتیبانی'), 'specific diagnosis reaches Telegram');
+    foreach ($routes as &$route) $route['dl_kbps'] = 20000;
+    unset($route);
     $routes[3]['ul_kbps'] = null;
     $routes[3]['ul_status'] = 'timeout';
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
@@ -1504,7 +1533,7 @@ scenario('53. Admin stats show tests per operator and failing servers', function
     $t = implode("\n", array_column(calls(ADMIN), 'text'));
     check(str_contains($t, 'بدون گزارش بعد از ۳ دقیقه (قطع ارتباط یا خروج): 1'), 'unfinished tests shown separately', $t);
     check(str_contains($t, 'تعداد تست: 2') && str_contains($t, 'همراه اول: 1') && str_contains($t, 'ایرانسل: 1'), 'tests per operator', $t);
-    check(str_contains($t, 'cdn.example.com:443 | همراه اول: 1/1') && str_contains($t, 'cdn.example.com:443 | ایرانسل: 0/1 120ms ⬇️ 20Mbps ⬆️ 5Mbps'), 'per server × operator failures', $t);
+    check(str_contains($t, 'cdn.example.com:443 | همراه اول: 1/1') && str_contains($t, 'cdn.example.com:443 | ایرانسل: 0/1 120ms ⬇️ 20Mbps ⬆️ 8Mbps'), 'per server × operator failures', $t);
 });
 
 // ---------------------------------------------------------------------------

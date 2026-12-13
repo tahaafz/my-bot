@@ -48,7 +48,7 @@ if (!$allowed) {
     http_response_code(403);
 }
 header('Content-Type: text/html; charset=utf-8');
-$cfg = json_encode(['t' => $allowed ? $token : '', 'bot' => $botLink, 'minDl' => DIAG_LOW_DL_KBPS, 'minUl' => DIAG_LOW_UL_KBPS, 'highPing' => DIAG_HIGH_PING_MS, 'spread' => DIAG_PING_SPREAD_MS], JSON_UNESCAPED_SLASHES);
+$cfg = json_encode(['t' => $allowed ? $token : '', 'bot' => $botLink], JSON_UNESCAPED_SLASHES);
 ?><!DOCTYPE html>
 <html lang="fa" dir="rtl">
 <head>
@@ -229,29 +229,33 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
     }
     return Math.round(3 * bytes * 8 / Math.max(1, now() - started));
   }
-  async function speedTests(nodes) {
-    function speed(value, limit) {
-      if (typeof value !== 'number') return {timeout:'مهلت ۶ ثانیه تمام شد', invalid:'پاسخ نامعتبر', error:'خطای ارتباط'}[value] || 'نامشخص';
-      return fa((value / 1000).toFixed(2)) + ' Mbps' + (value < limit ? ' · کند' : '');
+  function renderSpeeds(r, issues) {
+    function speed(value, status, slow) {
+      if (!value) return {timeout:'مهلت ۶ ثانیه تمام شد', invalid:'پاسخ نامعتبر', error:'خطای ارتباط'}[status] || 'نامشخص';
+      return fa((value / 1000).toFixed(2)) + ' Mbps' + (slow ? ' · کند' : '');
     }
+    var el = $('tg' + r.id);
+    var ping = fa(r.ping_ms) + ' ms';
+    if (r.samples.length < 3) ping += ' · ' + fa(3 - r.samples.length) + ' ناموفق';
+    el.innerHTML = ping + '<br>⬇️ ' + speed(r.dl_kbps, r.dl_status, issues && issues.includes('slow_dl'));
+    if (r.ul_status) el.innerHTML += '<br>⬆️ ' + speed(r.ul_kbps, r.ul_status, issues && issues.includes('slow_ul'));
+    if (issues) el.className = 'v ' + (!issues.length && r.dl_kbps && r.ul_kbps ? 'ok' : 'warn');
+  }
+  async function speedTests(nodes) {
     for (var x of nodes) {
       var r = res.targets[x.id];
       if (r.outcome !== 'resolved') continue;
-      var el = $('tg' + x.id);
       var dl = await measureDownload(x.urls.dl, function(message){
         stage(x.label + ' — ' + message, 55 + 35 * x.id / nodes.length);
       });
       r.dl_status = typeof dl === 'number' ? 'ok' : dl;
       r.dl_kbps = typeof dl === 'number' ? dl : null;
-      el.innerHTML += '<br>⬇️ ' + speed(dl, CFG.minDl);
+      renderSpeeds(r);
       stage('آپلود به ' + x.label, 55 + 35 * (x.id + 0.5) / nodes.length);
       var ul = await measure(x.urls.ul, 262144, true);
       r.ul_status = typeof ul === 'number' ? 'ok' : ul;
       r.ul_kbps = typeof ul === 'number' ? ul : null;
-      el.innerHTML += '<br>⬆️ ' + speed(ul, CFG.minUl);
-      var good = r.dl_kbps >= CFG.minDl && r.ul_kbps >= CFG.minUl && r.ping_ms < CFG.highPing
-        && r.samples.length === 3 && r.samples[2] - r.samples[0] < CFG.spread;
-      el.className = 'v ' + (good ? 'ok' : 'warn');
+      renderSpeeds(r);
     }
   }
   function offerLongDownload(nodes) {
@@ -388,6 +392,9 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
     }).then(function(r){
       if (r.received) { stage('گزارش قبلاً دریافت شد. نتیجه را در ربات ببینید.', 100); show('back'); return; }
       if (!r.ok) return fail('ثبت نتیجه انجام نشد؛ از ربات لینک جدید بگیرید.');
+      (r.targets || []).forEach(function(target, id){
+        if (target.ok && res.targets[id].outcome === 'resolved') renderSpeeds(res.targets[id], target.issues);
+      });
       var v = r.verdict, good = v.code === 'all_ok';
       var h = '<h2>' + (good ? '✅ ' : '⚠️ ') + esc(v.title) + '</h2><ul>' + v.advice.map(function(a){ return '<li>' + esc(a) + '</li>'; }).join('') + '</ul>';
       if (v.notes && v.notes.length) h += '<div class="note">' + v.notes.map(esc).join('<br>') + '</div>';

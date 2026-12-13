@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const src = fs.readFileSync(__dirname + '/../../diag.php', 'utf8')
-  .split('<script>')[1].split('</script>')[0].replace('<?= $cfg ?>', '{t:"test",minDl:2000,minUl:500,highPing:350,spread:200}');
+  .split('<script>')[1].split('</script>')[0].replace('<?= $cfg ?>', '{t:"test"}');
 const elements = {};
 global.window = new EventTarget();
 global.document = {getElementById(id) {
@@ -89,7 +89,7 @@ const next = () => new Promise(resolve => setImmediate(resolve));
       if (url.includes('a=report')) {
         reports++;
         assert.equal(downloads, 4);
-        return Response.json({ok:true,verdict:{code:'route_quality',advice:[]}});
+        return Response.json({ok:true,targets:[{ok:true,issues:['slow_ul']}],verdict:{code:'route_quality',advice:[]}});
       }
       if (url.endsWith('/dl')) {
         time += downloads++ % 4 === 0 ? 2000 : 500;
