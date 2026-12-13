@@ -1387,7 +1387,7 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
     check($row && $row['finished_at'] && $row['operator'] === 'همراه اول' && $row['ip_masked'] === '5.1.2.0/24' && json_decode($row['targets'], true)[0]['dl_kbps'] === 20000, 'report stored with masked IP', $row);
     $admin = calls('901');
     check(anyText($admin, 'گزارش عیب‌یابی اتصال') && anyText($admin, 'همراه اول') && anyText($admin, 'cdn.example.com:443') && anyText($admin, '120ms ⬇️ 20Mbps ⬆️ 8Mbps'), 'admin gets the full report', texts($admin));
-    check(anyText(calls('1104'), 'نتیجهٔ عیب‌یابی'), 'user gets the verdict in the bot', texts(calls('1104')));
+    check(!calls('1104'), 'no Telegram result for the user', texts(calls('1104')));
     [, $again] = diagApi($tok, 'report', DIAG_HEALTHY + ['targets' => []]);
     [, $restart] = diagApi($tok, 'start');
     check(($again['error'] ?? '') === 'used' && ($restart['error'] ?? '') === 'used', 'a link gives only one report', [$again, $restart]);
@@ -1437,8 +1437,8 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
     check($r['verdict']['code'] === 'slow_both' && str_contains($summary, '۵ تست از ۶ تست کامل پایین بود')
         && str_contains($summary, 'هر ۵ تست کامل پایین بود') && str_contains($summary, 'مشکل از اینترنت شماست')
         && !str_contains($summary, 'کانفیگ'), 'widespread slowdown is diagnosed with actual counts', $r['verdict']);
-    check(anyText(calls('1104'), 'مشکل از اینترنت شماست'), 'Telegram shows the same likely cause');
-    check(!str_contains($summary, 'زیر ') && !anyText(calls('1104'), 'زیر ') && str_contains($summary, '۱٫۸ مگابیت'), 'show measured speeds without reporting cutoffs');
+    check(!calls('1104'), 'slow connection verdict stays on the page');
+    check(!str_contains($summary, 'زیر ') && str_contains($summary, '۱٫۸ مگابیت'), 'show measured speeds without reporting cutoffs');
     $border = array_map(fn($t) => ['dl_kbps'=>16000, 'ul_kbps'=>6000] + $t, allTargets('resolved'));
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $border]);
     check($r['verdict']['code'] === 'all_ok', '16 and 6 Mbps are not below the thresholds');
@@ -1463,7 +1463,7 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
     $summary = implode(' ', $r['verdict']['advice']);
     check($r['verdict']['code'] === 'slow_dl' && str_contains($summary, '۵ مسیر از ۶') && str_contains($summary, '۰٫۴۸')
         && str_contains($summary, 'دانلود در ۴ تست از ۵'), 'measured download weakness and upload timeouts are both shown', $r['verdict']);
-    check(anyText(calls('1104'), 'آپلود') && !anyText(calls('1104'), 'پشتیبانی'), 'specific diagnosis reaches Telegram');
+    check(!calls('1104') && str_contains($summary, 'آپلود'), 'upload details stay on the page');
     foreach ($routes as &$route) $route['dl_kbps'] = 20000;
     unset($route);
     $routes[3]['ul_kbps'] = null;
@@ -1488,21 +1488,21 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
     check($start['targets'][0]['urls'] === null && $r['verdict']['code'] === 'untested', 'unconfigured nodes cannot report a success', $r);
 });
 
-scenario('51. Expired-only user is told to renew; never-connected user is sent to the tutorial', function () {
+scenario('51. Renewal and setup advice stay on the page', function () {
     seedUser('1105', 0);
     diagEnable('1105');
     diagService('1105', '1105_exp', ['expire' => time() - 3600]);
     mark();
     [, $r] = diagRun('1105', DIAG_HEALTHY + ['targets' => allTargets('resolved')]);
     check(($r['verdict']['code'] ?? '') === 'renew', 'expired → renew', $r);
-    check(in_array('extend_1105_exp', buttons(calls('1105')), true), 'bot message has the renew button', buttons(calls('1105')));
+    check(!calls('1105'), 'no renewal message for the user', texts(calls('1105')));
 
     seedUser('1106', 0);
     diagEnable('1106');
     diagService('1106', '1106_new', ['online_at' => null]);
     mark();
     [, $r] = diagRun('1106', DIAG_HEALTHY + ['targets' => allTargets('resolved')], '5.1.2.3', '1106_new');
-    check(($r['verdict']['code'] ?? '') === 'never_connected' && in_array('helpbtn', buttons(calls('1106')), true), 'never connected → setup tutorial', [$r['verdict'] ?? $r, buttons(calls('1106'))]);
+    check(($r['verdict']['code'] ?? '') === 'never_connected' && !calls('1106'), 'never connected → web advice only', [$r['verdict'] ?? $r, buttons(calls('1106'))]);
 });
 
 scenario('52. Limits: tests per hour, no bot-host transfer', function () {

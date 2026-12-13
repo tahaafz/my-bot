@@ -797,19 +797,6 @@ function diagNotify(array $row, array $ctx, array $verdict): void
         if (!empty($setting['Channel_Report'])) sendmessage($setting['Channel_Report'], $text, null, 'HTML');
     } catch (Throwable $e) {
     }
-    // خلاصه برای خود کاربر در ربات، با دکمهٔ کار بعدی
-    $userText = "🔍 <b>نتیجهٔ عیب‌یابی:</b> " . htmlspecialchars($verdict['title']) . "\n\n" . htmlspecialchars(implode("\n", $verdict['advice']));
-    if ($verdict['notes']) $userText .= "\n\n" . htmlspecialchars(implode("\n", $verdict['notes']));
-    $kb = null;
-    if ($verdict['code'] === 'renew') {
-        $svc = $ctx['services'][0]['username'] ?? '';
-        if ($svc !== '' && in_array($ctx['services'][0]['state'], ['expired', 'limited'], true)) {
-            $kb = json_encode(['inline_keyboard' => [[['text' => '♻️ تمدید سرویس', 'callback_data' => 'extend_' . $svc]]]]);
-        }
-    } elseif ($verdict['code'] === 'never_connected') {
-        $kb = json_encode(['inline_keyboard' => [[['text' => '📚 آموزش اتصال', 'callback_data' => 'helpbtn']]]]);
-    }
-    sendmessage($row['id_user'], $userText, $kb, 'HTML');
 }
 
 // خلاصهٔ ۲۴ ساعت برای ادمین

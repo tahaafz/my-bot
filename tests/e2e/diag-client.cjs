@@ -70,8 +70,8 @@ const next = () => new Promise(resolve => setImmediate(resolve));
   vm.runInThisContext(src);
 })();
 
-// A slow completed upload must be visible. Both download modes discard
-// its warm-up, then divide the three full payloads by their total duration.
+// A slow completed upload must be visible. The download test discards
+// its warm-up, then divides the three full payloads by their total duration.
 (async () => {
   const ui = {};
   let time = 0, downloads = 0, reports = 0;
@@ -80,7 +80,7 @@ const next = () => new Promise(resolve => setImmediate(resolve));
     window:{performance:clock,addEventListener(){}}, performance:clock,
     crypto, AbortController, setTimeout, clearTimeout, setInterval, clearInterval,
     document:{getElementById(id) {
-      return ui[id] ??= {style:{}, selectedIndex:0, innerHTML:'', classList:{add(){},remove(){}},
+      return ui[id] ??= {style:{}, innerHTML:'', classList:{add(){},remove(){}},
         parentNode:{insertBefore(){}}, scrollIntoView(){}};
     }},
     fetch: async url => {
@@ -104,9 +104,8 @@ const next = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(ui.tg0.className, 'v warn');
   assert.equal(downloads, 4);
   assert.match(ui.tg0.innerHTML, /۱۶[.]۷۸/);
-  await ui.longRun.onclick();
-  assert.equal(downloads, 8);
+  assert.equal(ui.longRun, undefined);
   assert.equal(reports, 1);
-  assert.match(ui.longResult.textContent, /۱۶.۷۸/);
-  console.log('Slow upload and both 4 MiB download averages passed');
+  assert.doesNotMatch(ui.verdict.innerHTML, /در ربات/);
+  console.log('Slow upload and single 4 MiB download average passed');
 })();

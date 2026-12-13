@@ -114,13 +114,6 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
     <div class="card hidden" id="tgtCard"><h2>🖥 دسترسی به سرورها</h2><div id="tgts"></div>
       <p class="small">پینگ، دانلود و آپلود از اینترنت شما تا مقصد HTTPS هر سرور اندازه‌گیری می‌شود. اتصال VLESS و اعتبار کانفیگ در مرورگر قابل بررسی نیست. برای هر سرور ۴ مگابایت دانلود می‌شود. فایل اول اتصال را آماده می‌کند و سرعت از سه فایل بعدی محاسبه می‌شود. تست کامل شش سرور با آپلود حدود ۲۵٫۵ مگابایت مصرف دارد.</p>
     </div>
-    <div class="card hidden" id="longCard">
-      <h2>بررسی دوبارهٔ دانلود</h2>
-      <p class="small">برای مسیر انتخابی یک فایل برای آماده‌سازی اتصال و سپس سه فایل پشت سر هم دانلود می‌شود. میانگین سه دانلود آخر فقط اینجا نمایش داده می‌شود. هر بار ۴ مگابایت مصرف دارد.</p>
-      <select id="longNode" aria-label="انتخاب مسیر دانلود" style="width:100%;font:inherit;padding:8px"></select>
-      <button class="btn" type="button" id="longRun">تکرار دانلود ۴ مگابایتی</button>
-      <div id="longResult" role="status"></div>
-    </div>
     <a class="btn hidden" id="back" href="<?= htmlspecialchars($botLink) ?>">بازگشت به ربات</a>
   </div>
 </main>
@@ -258,30 +251,6 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
       renderSpeeds(r);
     }
   }
-  function offerLongDownload(nodes) {
-    var available = nodes.filter(function(x){ return res.targets[x.id].outcome === 'resolved'; });
-    if (!available.length || res.offline) return;
-    var menu = $('longNode'), button = $('longRun'), output = $('longResult');
-    menu.innerHTML = available.map(function(x){ return '<option>' + esc(x.label) + '</option>'; }).join('');
-    show('longCard');
-    button.onclick = async function(){
-      var x = available[menu.selectedIndex];
-      if (now() >= deadline) {
-        output.textContent = 'مهلت لینک تمام شد. از ربات لینک جدید بگیرید.';
-        return;
-      }
-      button.disabled = menu.disabled = true;
-      try {
-        var kbps = await measureDownload(x.urls.dl, function(message){ output.textContent = message; });
-        if (typeof kbps !== 'number') {
-          output.textContent = kbps === 'timeout' ? 'یکی از فایل‌ها در ۶ ثانیه دانلود نشد.' :
-            (kbps === 'invalid' ? 'سرور فایل کامل را تحویل نداد.' : 'ارتباط هنگام دانلود قطع شد.');
-          return;
-        }
-        output.textContent = x.label + ' — میانگین دانلود ' + fa((kbps / 1000).toFixed(2)) + ' مگابیت‌برثانیه';
-      } finally { button.disabled = menu.disabled = false; }
-    };
-  }
   function fail(msg){ stage(msg, 100); $('prog').style.background = 'var(--bad)'; show('back'); }
 
   var res = {targets: [], offline:false}, deadline;
@@ -390,7 +359,7 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
       stage('ثبت نتیجه…', 92);
       return submitReport();
     }).then(function(r){
-      if (r.received) { stage('گزارش قبلاً دریافت شد. نتیجه را در ربات ببینید.', 100); show('back'); return; }
+      if (r.received) { stage('گزارش قبلاً ثبت شده است. برای تست جدید از ربات لینک بگیرید.', 100); show('back'); return; }
       if (!r.ok) return fail('ثبت نتیجه انجام نشد؛ از ربات لینک جدید بگیرید.');
       (r.targets || []).forEach(function(target, id){
         if (target.ok && res.targets[id].outcome === 'resolved') renderSpeeds(res.targets[id], target.issues);
@@ -398,10 +367,8 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
       var v = r.verdict, good = v.code === 'all_ok';
       var h = '<h2>' + (good ? '✅ ' : '⚠️ ') + esc(v.title) + '</h2><ul>' + v.advice.map(function(a){ return '<li>' + esc(a) + '</li>'; }).join('') + '</ul>';
       if (v.notes && v.notes.length) h += '<div class="note">' + v.notes.map(esc).join('<br>') + '</div>';
-      h += '<p class="small">نتیجهٔ تست در ربات هم برایتان ارسال شد.</p>';
       var el = $('verdict'); el.innerHTML = h; el.classList.add(good ? 'good' : 'badv'); show('verdict');
       $('svcCard').parentNode.insertBefore(el, $('svcCard'));
-      offerLongDownload(j.targets);
       stage('تست تمام شد.', 100); show('back');
       el.scrollIntoView({behavior:'smooth', block:'start'});
     });
