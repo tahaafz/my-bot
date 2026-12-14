@@ -1537,6 +1537,72 @@ scenario('53. Admin stats show tests per operator and failing servers', function
     check(str_contains($t, 'cdn.example.com:443 | همراه اول: 1/1') && str_contains($t, 'cdn.example.com:443 | ایرانسل: 0/1 120ms ⬇️ 20Mbps ⬆️ 8Mbps'), 'per server × operator failures', $t);
 });
 
+function runFiveMinuteCron(): string
+{
+    global $W;
+    return (string)shell_exec('cd ' . escapeshellarg("$W/x/bot") . ' && php cron.php 2>&1');
+}
+
+function sendReceiptPhoto(string $userId): void
+{
+    post(['update_id' => random_int(1, 1 << 30), 'message' => [
+        'message_id' => random_int(100, 100000), 'from' => ['id' => (int)$userId, 'username' => 'u' . $userId, 'first_name' => 'T'],
+        'chat' => ['id' => (int)$userId, 'type' => 'private'], 'date' => time(),
+        'photo' => [['file_id' => 'receipt_' . $userId, 'width' => 800]], 'caption' => 'رسید',
+    ]]);
+}
+
+function startCardDeposit(string $userId, int $trusted, int $amount): void
+{
+    q("UPDATE user SET trusteduser = ?, disable_auto_receipt_approval = 1, Processing_value = ?, step = 'get_step_payment' WHERE id = ?", [$trusted, (string)$amount, $userId]);
+    callback($userId, 'cart_to_offline');
+}
+
+scenario('54. Trusted card 1 (also used by trusted 98) gets no new-deposit message, card 2 still does', function () {
+    seedUser('1120', 0);
+    seedUser('1121', 0);
+    seedUser('1122', 0);
+    mark();
+    startCardDeposit('1120', 1, 200000);
+    sendReceiptPhoto('1120');
+    startCardDeposit('1121', 98, 200000);
+    sendReceiptPhoto('1121');
+    check(!anyText(calls('951'), 'یک واریز جدید برای کارت تراستد شما'), 'card 1 owner gets nothing (trusted 1 and 98)', texts(calls('951')));
+    startCardDeposit('1122', 2, 200000);
+    sendReceiptPhoto('1122');
+    check(anyText(calls('952'), 'یک واریز جدید برای کارت تراستد شما'), 'card 2 owner still gets the message', texts(calls('952')));
+});
+
+scenario('55. A second card deposit waits until the admin reviews the first; admin reminded hourly', function () {
+    seedUser('1123', 0);
+    startCardDeposit('1123', 2, 200000);
+    sendReceiptPhoto('1123');
+    check((int)one("SELECT COUNT(*) c FROM Payment_report WHERE id_user = '1123'")['c'] === 1, 'first receipt recorded');
+    mark();
+    startCardDeposit('1123', 2, 300000);
+    check(anyText(calls('1123'), 'در انتظار بررسی ادمین') && user('1123')['step'] === 'home', 'second deposit refused while the first waits', [texts(calls('1123')), user('1123')['step']]);
+    q("UPDATE user SET step = 'cart_to_cart_user', Processing_value = '300000' WHERE id = '1123'");
+    sendReceiptPhoto('1123');
+    check((int)one("SELECT COUNT(*) c FROM Payment_report WHERE id_user = '1123'")['c'] === 1, 'receipt photo refused too');
+
+    $order = one("SELECT id_order FROM Payment_report WHERE id_user = '1123'")['id_order'];
+    mark();
+    runFiveMinuteCron();
+    check(!anyText(calls('902'), 'این رسید را بررسی نکردی'), 'no reminder in the first hour');
+    q("UPDATE Payment_report SET time = ? WHERE id_order = ?", [date('Y/m/d H:i:s', time() - 3700), $order]);
+    mark();
+    runFiveMinuteCron();
+    runFiveMinuteCron();
+    $reminders = array_filter(calls('902'), fn($c) => str_contains((string)($c['params']['text'] ?? ''), 'این رسید را بررسی نکردی'));
+    check(count($reminders) === 1 && str_contains((string)reset($reminders)['params']['reply_markup'], "Confirm_pay_{$order}"), 'one reminder per hour, with the confirm button', texts(calls('902')));
+
+    adminApproves('1123', 200000);
+    q("UPDATE Payment_report SET payment_Status = 'paid' WHERE id_order = ?", [$order]);
+    mark();
+    startCardDeposit('1123', 2, 300000);
+    check(user('1123')['step'] === 'cart_to_cart_user', 'after review a new deposit is allowed', [texts(calls('1123')), user('1123')['step']]);
+});
+
 // ---------------------------------------------------------------------------
 $failed = array_filter($results, fn($r) => !$r[1]);
 echo "\n" . (count($results) - count($failed)) . " passed, " . count($failed) . " failed\n";

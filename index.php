@@ -3487,10 +3487,11 @@ if (!empty($setting['Channel_Report'])) {
 
 توضیحات: $caption
 ✍️ در صورت درست بودن رسید پرداخت را تایید نمایید.";
-    // تراستد یوزرهای ۱، ۱۱ و ۱۳: پیام «یک واریز جدید برای کارت تراستد شما» ارسال نشود
+    // کارت‌های تراستد ۱، ۱۱ و ۱۳: پیام «یک واریز جدید برای کارت تراستد شما» ارسال نشود
+    // (بر اساس سطح کارت، تا کاربرانی مثل تراستد ۹۸ که از کارت ۱ استفاده می‌کنند هم شامل شوند)
     $skipTrustedReceiptLevels = [1, 11, 13];
     sendReceiptToTrustedUser(
-        in_array((int)$user['trusteduser'], $skipTrustedReceiptLevels, true) ? '' : $trustedCardOwnerId,
+        in_array($trustedCardLevel, $skipTrustedReceiptLevels, true) ? '' : $trustedCardOwnerId,
         $photoid,
         $randomString,
         (string)$from_id,

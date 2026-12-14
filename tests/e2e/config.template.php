@@ -29,3 +29,6 @@ $diag_speed_nodes = [
     'node5.example.com:8443' => 'https://speed5.example.com:9443',
     'node6.example.com:8443' => 'https://speed6.example.com:9443',
 ];
+// صاحب کارت‌های تراستد (کارت ۱ بی‌صدا است، کارت ۲ پیام واریز را می‌گیرد)
+$CartTrustedUserId1 = '951';
+$CartTrustedUserId2 = '952';
