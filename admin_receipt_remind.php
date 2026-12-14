@@ -1,14 +1,14 @@
 <?php
 /**
- * یادآوری ساعتی به ادمین برای رسیدهای کارت‌به‌کارتی که هنوز بررسی نشده‌اند.
- * از cron.php (هر ۵ دقیقه) اجرا می‌شود؛ هر رسید حداکثر هر ۱ ساعت یک بار یادآوری می‌شود.
+ * یادآوری هر نیم ساعت به ادمین برای رسیدهای کارت‌به‌کارتی که هنوز بررسی نشده‌اند.
+ * از cron.php (هر ۵ دقیقه) اجرا می‌شود؛ هر رسید حداکثر هر ۳۰ دقیقه یک بار یادآوری می‌شود.
  */
 
 require_once __DIR__ . '/../../env/config.php';
 require_once __DIR__ . '/botapi.php';
 require_once __DIR__ . '/functions.php';
 
-const ADMIN_RECEIPT_REMIND_EVERY = 3600;
+const ADMIN_RECEIPT_REMIND_EVERY = 1800;
 
 function adminReceiptRemind(): int
 {
@@ -35,12 +35,15 @@ function adminReceiptRemind(): int
         $pdo->prepare("REPLACE INTO admin_receipt_reminder (id_order, reminded_at) VALUES (?, ?)")
             ->execute([$orderId, $now]);
 
-        $waitedHours = max(1, intdiv($now - (int)$receipt['ts'], 3600));
+        $waitedMinutes = max(1, intdiv($now - (int)$receipt['ts'], 60));
+        $waited = intdiv($waitedMinutes, 60) > 0
+            ? intdiv($waitedMinutes, 60) . ' ساعت' . ($waitedMinutes % 60 > 0 ? ' و ' . ($waitedMinutes % 60) . ' دقیقه' : '')
+            : $waitedMinutes . ' دقیقه';
         $text = "⚠️ این رسید را بررسی نکردی.\n\n"
             . "👤 شناسه کاربر: <code>{$receipt['id_user']}</code>\n"
             . "🛒 کد پیگیری: <code>{$orderId}</code>\n"
             . "💸 مبلغ: " . number_format((int)$receipt['price']) . " تومان\n"
-            . "⏱ در انتظار بررسی: {$waitedHours} ساعت\n\n"
+            . "⏱ در انتظار بررسی: {$waited}\n\n"
             . "تا این رسید بررسی نشود، کاربر نمی‌تواند واریزی جدید ثبت کند.";
         telegram('sendmessage', [
             'chat_id' => $receipt_admin_id,

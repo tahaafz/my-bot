@@ -567,14 +567,19 @@ function pendingCartReceiptTimestamp(string $value): int
     if (ctype_digit($value)) {
         return (int)$value;
     }
+    // زمان رسید در index.php به وقت تهران ذخیره می‌شود؛ کرون ممکن است با منطقه‌ی زمانی دیگری (UTC) اجرا شود
+    $tehran = new DateTimeZone('Asia/Tehran');
     foreach (['Y/m/d H:i:s', 'Y/m/d h:i:s', 'Y-m-d H:i:s'] as $format) {
-        $dt = DateTime::createFromFormat($format, $value);
+        $dt = DateTime::createFromFormat($format, $value, $tehran);
         if ($dt instanceof DateTime) {
             return $dt->getTimestamp();
         }
     }
-    $ts = strtotime($value);
-    return $ts === false ? 0 : $ts;
+    try {
+        return (new DateTime($value, $tehran))->getTimestamp();
+    } catch (Throwable $e) {
+        return 0;
+    }
 }
 
 function pendingCartReceiptMessage(array $receipt): string

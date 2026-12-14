@@ -1540,7 +1540,8 @@ scenario('53. Admin stats show tests per operator and failing servers', function
 function runFiveMinuteCron(): string
 {
     global $W;
-    return (string)shell_exec('cd ' . escapeshellarg("$W/x/bot") . ' && php cron.php 2>&1');
+    // مثل سرور: کرون بدون تنظیم منطقه‌ی زمانی، با UTC اجرا می‌شود
+    return (string)shell_exec('cd ' . escapeshellarg("$W/x/bot") . ' && php -d date.timezone=UTC cron.php 2>&1');
 }
 
 function sendReceiptPhoto(string $userId): void
@@ -1573,7 +1574,7 @@ scenario('54. Trusted card 1 (also used by trusted 98) gets no new-deposit messa
     check(anyText(calls('952'), 'یک واریز جدید برای کارت تراستد شما'), 'card 2 owner still gets the message', texts(calls('952')));
 });
 
-scenario('55. A second card deposit waits until the admin reviews the first; admin reminded hourly', function () {
+scenario('55. A second card deposit waits until the admin reviews the first; admin reminded every 30 minutes', function () {
     seedUser('1123', 0);
     startCardDeposit('1123', 2, 200000);
     sendReceiptPhoto('1123');
@@ -1587,14 +1588,24 @@ scenario('55. A second card deposit waits until the admin reviews the first; adm
 
     $order = one("SELECT id_order FROM Payment_report WHERE id_user = '1123'")['id_order'];
     mark();
+    // زمان رسید مثل index.php به وقت تهران ذخیره می‌شود
+    $tehranTime = fn(int $ts) => (new DateTime('@' . $ts))->setTimezone(new DateTimeZone('Asia/Tehran'))->format('Y/m/d H:i:s');
+    $isReminder = fn($c) => str_contains((string)($c['params']['text'] ?? ''), 'این رسید را بررسی نکردی');
+    q("UPDATE Payment_report SET time = ? WHERE id_order = ?", [$tehranTime(time() - 25 * 60), $order]);
     runFiveMinuteCron();
-    check(!anyText(calls('902'), 'این رسید را بررسی نکردی'), 'no reminder in the first hour');
-    q("UPDATE Payment_report SET time = ? WHERE id_order = ?", [date('Y/m/d H:i:s', time() - 3700), $order]);
+    check(!array_filter(calls('902'), $isReminder), 'no reminder before 30 minutes');
+    q("UPDATE Payment_report SET time = ? WHERE id_order = ?", [$tehranTime(time() - 31 * 60), $order]);
     mark();
     runFiveMinuteCron();
     runFiveMinuteCron();
-    $reminders = array_filter(calls('902'), fn($c) => str_contains((string)($c['params']['text'] ?? ''), 'این رسید را بررسی نکردی'));
-    check(count($reminders) === 1 && str_contains((string)reset($reminders)['params']['reply_markup'], "Confirm_pay_{$order}"), 'one reminder per hour, with the confirm button', texts(calls('902')));
+    $reminders = array_filter(calls('902'), $isReminder);
+    $first = reset($reminders);
+    check(count($reminders) === 1 && str_contains((string)$first['params']['reply_markup'], "Confirm_pay_{$order}"), 'reminded right after 30 minutes (cron in UTC), once, with the confirm button', texts(calls('902')));
+    check(str_contains((string)$first['params']['text'], 'در انتظار بررسی: 31 دقیقه'), 'shows the real waiting time', $first['params']['text'] ?? null);
+    q("UPDATE admin_receipt_reminder SET reminded_at = reminded_at - 1800 WHERE id_order = ?", [$order]);
+    mark();
+    runFiveMinuteCron();
+    check(count(array_filter(calls('902'), $isReminder)) === 1, 'reminded again 30 minutes later');
 
     adminApproves('1123', 200000);
     q("UPDATE Payment_report SET payment_Status = 'paid' WHERE id_order = ?", [$order]);
