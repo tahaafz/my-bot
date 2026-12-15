@@ -53,20 +53,22 @@ vm.runInNewContext(src, {
   }},
   fetch: async (url, opts) => {
     calls.push([url, opts.body]);
-    return Response.json({ok:false, error:opts.body === 'confirmed' ? 'used' : 'vpn_on'});
+    return Response.json({ok:false, error:['foreign_ip','country_unknown','vpn_on'][calls.length - 1]});
   }
 });
 const next = () => new Promise(resolve => setImmediate(resolve));
 (async () => {
   await next();
-  assert.ok(visible.has('vpnWarning') && !visible.has('vpnConfirm'));
+  assert.match(controls.vpnTitle.textContent, /IP ایران/);
   controls.vpnRetry.onclick();
   await next();
-  assert.ok(visible.has('vpnConfirm'));
-  controls.vpnConfirm.onclick();
+  assert.match(controls.vpnTitle.textContent, /مشخص نشد/);
+  controls.vpnRetry.onclick();
   await next();
-  assert.deepEqual(calls, ['', 'retry', 'confirmed'].map(mode => ['diag.php?a=start&t=test',mode]));
-  console.log('VPN warning, recheck and confirmation passed');
+  assert.match(controls.vpnTitle.textContent, /پروکسی/);
+  assert.ok(visible.has('vpnWarning') && !src.includes('vpnConfirm'));
+  assert.deepEqual(calls, ['', 'retry', 'retry'].map(mode => ['diag.php?a=start&t=test',mode]));
+  console.log('Blocked networks allow recheck only');
   vm.runInThisContext(src);
 })();
 
@@ -108,4 +110,27 @@ const next = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(reports, 1);
   assert.doesNotMatch(ui.verdict.innerHTML, /در ربات/);
   console.log('Slow upload and single 4 MiB download average passed');
+})();
+
+// Switching to a foreign IP after clock sampling stops the first speed transfer.
+(async () => {
+  const ui = {}, transfers = [];
+  let checks = 0;
+  vm.runInNewContext(src, {
+    window, performance, crypto, AbortController, setTimeout, clearTimeout, setInterval, clearInterval,
+    document:{getElementById(id) {
+      return ui[id] ??= {style:{}, classList:{add(){},remove(){}}};
+    }},
+    fetch: async url => {
+      if (url.includes('a=start')) return Response.json({ok:true,services:[],targets,remaining_seconds:600});
+      if (url.includes('a=ping')) return Response.json(++checks <= 3 ? {t:Date.now()} : {ok:false,error:'foreign_ip'});
+      if (!url.startsWith('https') && !url.endsWith('/ping')) transfers.push(url);
+      return new Response(null,{status:204});
+    }
+  });
+  await next();
+  assert.equal(checks, 4);
+  assert.deepEqual(transfers, []);
+  assert.match(ui.vpnTitle.textContent, /IP ایران/);
+  console.log('IP change stops speed transfers and report submission');
 })();

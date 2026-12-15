@@ -1350,15 +1350,23 @@ scenario('49. Start: service status, operator and test targets without secrets',
     [, $again] = diagApi($tok, 'start');
     check(count(q("SELECT id FROM diag_report WHERE id_user = '1103'")) === 1 && count($again['targets']) === 6, 'reloading the page reuses the same test', $again);
     $retry = diagMakeToken('1103');
-    foreach (['185.10.10.10', '37.10.10.10'] as $ip) {
-        [, $blocked] = diagApi($retry, 'start', null, $ip);
-        check($blocked === ['ok' => false, 'error' => 'vpn_on'], "VPN warning before targets for $ip", $blocked);
+    $blockedIps = ['185.10.10.10' => 'foreign_ip', '37.10.10.10' => 'vpn_on', '8.8.8.8' => 'country_unknown'];
+    foreach ($blockedIps as $ip => $error) {
+        foreach ([null, 'retry', 'confirmed'] as $mode) {
+            [, $blocked] = diagApi($retry, 'start', $mode, $ip);
+            check($blocked === ['ok' => false, 'error' => $error], "blocked before targets for $ip ($mode)", $blocked);
+        }
     }
     check(!one('SELECT id FROM diag_report WHERE nonce = ?', [diagVerifyToken($retry)['nonce']]), 'VPN warning consumes no test quota');
     [, $after] = diagApi($retry, 'start');
     check($after['ok'] && $after['vpn'] === false && count($after['targets']) === 6, 'same token works after VPN is turned off');
     [, $reload] = diagApi($retry, 'start', null, '185.10.10.10');
-    check($reload['error'] === 'vpn_on', 'reload checks current IP');
+    check($reload['error'] === 'foreign_ip', 'reload checks current IP');
+    foreach ($blockedIps as $ip => $error) {
+        [, $ping] = diagApi($retry, 'ping', null, $ip);
+        [, $report] = diagApi($retry, 'report', DIAG_HEALTHY, $ip);
+        check($ping === ['ok'=>false, 'error'=>$error] && $report === $ping, "recheck network during test for $ip");
+    }
     q("UPDATE diag_report SET vpn = 1 WHERE nonce = ?", [diagVerifyToken($retry)['nonce']]);
     [, $resumed] = diagApi($retry, 'start', 'retry', '2.1.2.3');
     check($resumed['vpn'] === false && $resumed['operator'] === 'ایرانسل', 'resuming replaces stale network details');
@@ -1367,11 +1375,7 @@ scenario('49. Start: service status, operator and test targets without secrets',
     [, $warning] = diagApi($cached, 'start');
     [, $fresh] = diagApi($cached, 'start', 'retry');
     check($warning['error'] === 'vpn_on' && $fresh['vpn'] === false, 'explicit retry bypasses stale proxy cache');
-    $uncertain = diagMakeToken('1103');
-    [, $still] = diagApi($uncertain, 'start', 'retry', '37.10.10.10');
-    [, $confirmed] = diagApi($uncertain, 'start', 'confirmed', '37.10.10.10');
-    check($still['error'] === 'vpn_on' && $confirmed['ok'] && $confirmed['vpn'] === null, 'confirmed false positive stays unverified');
-    [, $result] = diagApi($uncertain, 'report', ['inet_ir'=>false, 'inet_foreign'=>true, 'targets'=>allTargets('resolved')]);
+    [, $result] = diagApi($cached, 'report', ['inet_ir'=>false, 'inet_foreign'=>true, 'targets'=>allTargets('resolved')]);
     check($result['verdict']['code'] !== 'vpn_on' && !empty($result['verdict']['notes']), 'failed domestic probes alone cannot declare VPN on');
 });
 
@@ -1449,8 +1453,8 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
     for ($i = 0; $i < 3; $i++) $border[$i]['dl_kbps'] = 15999;
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $border]);
     check($r['verdict']['code'] === 'route_quality', 'half of routes cannot establish a connection-wide diagnosis');
-    [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes], '8.8.8.8');
-    check(!str_contains(implode(' ', $r['verdict']['advice']), 'مشکل از اینترنت شماست'), 'unverified VPN status limits attribution');
+    [$blocked, $report] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes], '8.8.8.8');
+    check($blocked['error'] === 'country_unknown' && $report['error'] === 'not_started', 'unknown country cannot produce a verdict');
     // Five incomplete uploads, one at 0.48 Mbps, and one incomplete download.
     $routes = allTargets('resolved');
     foreach ([10870, 16680, null, 13440, 8080, 3670] as $i => $dl) {

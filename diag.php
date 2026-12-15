@@ -29,6 +29,8 @@ if ($action !== '') {
     if (!$allowed) diagJson(['ok' => false, 'error' => 'denied'], 403);
     switch ($action) {
         case 'ping':
+            $error = diagNetworkError(diagIpInfo(diagClientIp()));
+            if ($error !== null) diagJson(['ok' => false, 'error' => $error]);
             diagJson(['t' => (int)round(microtime(true) * 1000)]);
         case 'start':
             if ($_SERVER['REQUEST_METHOD'] !== 'POST') diagJson(['ok' => false, 'error' => 'method'], 405);
@@ -37,7 +39,7 @@ if ($action !== '') {
         case 'report':
             if ($_SERVER['REQUEST_METHOD'] !== 'POST') diagJson(['ok' => false, 'error' => 'method'], 405);
             $in = json_decode((string)file_get_contents('php://input', false, null, 0, 65536), true);
-            diagJson(diagFinish($tok, is_array($in) ? $in : []));
+            diagJson(diagFinish($tok, is_array($in) ? $in : [], diagClientIp()));
         default:
             diagJson(['ok' => false, 'error' => 'unknown'], 404);
     }
@@ -101,8 +103,7 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
     <div class="card hidden" id="vpnWarning" role="alert">
       <h2 id="vpnTitle">اول VPN یا پروکسی را خاموش کنید</h2>
       <p id="vpnText">به نظر می‌رسد VPN یا پروکسی روشن است. برای تست با اینترنت خودتان، آن را خاموش کنید و بعد دکمهٔ زیر را بزنید.</p>
-      <button type="button" class="btn" id="vpnRetry">خاموش کردم، دوباره بررسی کن</button>
-      <button type="button" class="btn hidden" id="vpnConfirm">VPN خاموش است، تست را شروع کن</button>
+      <button type="button" class="btn" id="vpnRetry">بررسی دوباره</button>
     </div>
     <div class="card" id="progressCard">
       <div id="stage">در حال آماده‌سازی…</div>
@@ -159,6 +160,7 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
     function one(){
       var t0 = Date.now();
       return jsonRequest('ping', {cache:'no-store'}, 4000).then(function(j){
+        if (!j.t) return;
         var t1 = Date.now(), rtt = t1 - t0, skew = Math.round((t0 + t1) / 2 - j.t);
         if (!best || rtt < best.rtt) best = {rtt: rtt, skew: skew};
       }).catch(function(){});
@@ -238,6 +240,8 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
     for (var x of nodes) {
       var r = res.targets[x.id];
       if (r.outcome !== 'resolved') continue;
+      var check = await jsonRequest('ping', {cache:'no-store'}, 6000);
+      if (!check.t) return check;
       var dl = await measureDownload(x.urls.dl, function(message){
         stage(x.label + ' — ' + message, 55 + 35 * x.id / nodes.length);
       });
@@ -289,6 +293,21 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
     } while (now() < deadline);
     return {ok:false};
   }
+  function networkWarning(error){
+    var messages = {
+      foreign_ip: ['تست فقط با IP ایران امکان‌پذیر است', 'IP شما خارج از ایران تشخیص داده شد. VPN و پروکسی را خاموش کنید و با اینترنت ایران دوباره بررسی کنید.'],
+      country_unknown: ['کشور IP شما مشخص نشد', 'برای شروع تست باید ایرانی بودن IP تأیید شود. کمی بعد دوباره بررسی کنید.'],
+      vpn_on: ['اول VPN یا پروکسی را خاموش کنید', 'اتصال شما به‌عنوان پروکسی شناسایی شد. VPN و پروکسی را خاموش کنید یا با اینترنت دیگری دوباره بررسی کنید.'],
+      restart: ['اتصال تغییر کرده است', 'با اینترنت ایران و VPN خاموش تست را دوباره شروع کنید.'],
+      offline: ['اتصال برقرار نشد', 'چند ثانیه صبر کنید تا اینترنت وصل شود و دوباره بررسی کنید.']
+    };
+    if (!Object.hasOwnProperty.call(messages, error)) return false;
+    $('vpnTitle').textContent = messages[error][0];
+    $('vpnText').textContent = messages[error][1];
+    ['intro','progressCard','svcCard','netCard','tgtCard'].forEach(function(id){ $(id).classList.add('hidden'); });
+    show('vpnWarning');
+    return true;
+  }
   async function start(mode){
     $('vpnWarning').classList.add('hidden');
     show('progressCard');
@@ -297,26 +316,10 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
     try {
       j = await jsonRequest('start', {method:'POST', cache:'no-store', body:mode}, 60000);
     } catch (e) {
-      $('vpnTitle').textContent = 'اتصال برقرار نشد';
-      $('vpnText').textContent = 'چند ثانیه صبر کنید تا اینترنت وصل شود و دوباره بررسی کنید.';
-      $('vpnRetry').textContent = 'بررسی دوباره';
-      $('vpnConfirm').classList.add('hidden');
-      $('progressCard').classList.add('hidden');
-      show('vpnWarning');
-      return;
+      return networkWarning('offline');
     }
-    if (j.error === 'vpn_on' || j.vpn === true) {
-      if (mode === 'retry') {
-        $('vpnTitle').textContent = 'وضعیت VPN قطعی نیست';
-        $('vpnText').textContent = 'آدرس اینترنت شما هنوز خارجی یا مربوط به پروکسی تشخیص داده می‌شود. اگر VPN و پروکسی خاموش‌اند، می‌توانید تست را ادامه دهید.';
-        $('vpnRetry').textContent = 'بررسی دوباره';
-        show('vpnConfirm');
-      }
-      $('intro').classList.add('hidden');
-      $('progressCard').classList.add('hidden');
-      show('vpnWarning');
-      return;
-    }
+    if (networkWarning(j.error)) return;
+    res.targets = [];
     res.offline = false;
     deadline = now() + j.remaining_seconds * 1000;
     if (!j.ok) {
@@ -355,10 +358,12 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
       live += row('سایت‌های خارجی', res.inet_foreign ? 'باز ✅' : 'باز نشد ❌', res.inet_foreign ? 'ok' : 'bad');
       $('netLive').innerHTML = live;
       return speedTests(j.targets);
-    }).then(function(){
+    }).then(function(blocked){
+      if (blocked) return blocked;
       stage('ثبت نتیجه…', 92);
       return submitReport();
     }).then(function(r){
+      if (networkWarning(r.error)) return;
       if (r.received) { stage('گزارش قبلاً ثبت شده است. برای تست جدید از ربات لینک بگیرید.', 100); show('back'); return; }
       if (!r.ok) return fail('ثبت نتیجه انجام نشد؛ از ربات لینک جدید بگیرید.');
       (r.targets || []).forEach(function(target, id){
@@ -377,7 +382,6 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
     start(mode).catch(function(){ fail('ارتباط با سرور قطع شد؛ دوباره امتحان کنید.'); });
   }
   $('vpnRetry').onclick = function(){ run('retry'); };
-  $('vpnConfirm').onclick = function(){ run('confirmed'); };
   run('');
 })();
 </script>

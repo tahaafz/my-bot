@@ -371,13 +371,11 @@ function diagIpInfo(string $ip, bool $refresh = false): array
     return $info;
 }
 
-// null = نامشخص
-function diagVpnFromInfo(array $info): ?bool
+function diagNetworkError(array $info): ?string
 {
-    if (!$info['ok']) return null;
-    if (!empty($info['proxy'])) return true;
-    if (!$info['country']) return null;
-    return $info['country'] !== 'IR';
+    if (empty($info['ok']) || empty($info['country'])) return 'country_unknown';
+    if ($info['country'] !== 'IR') return 'foreign_ip';
+    return !empty($info['proxy']) ? 'vpn_on' : null;
 }
 
 // ---------------------------------------------------------------- شروع و پایان تست
@@ -401,19 +399,15 @@ function diagStart(array $tok, string $ip, string $ua, string $mode = ''): array
     }
     // Check the current connection on every start, including a reload of an unfinished test.
     $info = diagIpInfo($ip, $mode === 'retry');
-    $vpn = diagVpnFromInfo($info);
-    if ($vpn === true && $mode !== 'confirmed') {
-        return ['ok' => false, 'error' => 'vpn_on'];
-    }
-    // The user can confirm a false positive, but the network stays unverified.
-    if ($vpn === true) $vpn = null;
+    $error = diagNetworkError($info);
+    if ($error !== null) return ['ok' => false, 'error' => $error];
     $network = [diagMaskIp($ip), $info['asn'], diagOperatorName($info['asn'], $info['isp']),
-        $info['country'], $vpn === null ? null : (int)$vpn];
+        $info['country'], 0];
     if ($row) {
         $pdo->prepare("UPDATE diag_report SET ip_masked = ?, asn = ?, operator = ?, country = ?, vpn = ?
                        WHERE nonce = ? AND finished_at IS NULL")->execute([...$network, $tok['nonce']]);
         $row['operator'] = $network[2];
-        $row['vpn'] = $vpn;
+        $row['vpn'] = 0;
     } else {
         [$services, $targets] = diagCollectServices($tok['uid'], $tok['service']);
         $pdo->prepare("INSERT IGNORE INTO diag_report (nonce, id_user, service, created_at, ip_masked, asn, operator, country, vpn, services, targets, ua)
@@ -659,7 +653,7 @@ function diagVerdict(array $c): array
     ]);
 }
 
-function diagFinish(array $tok, array $in): array
+function diagFinish(array $tok, array $in, string $ip): array
 {
     global $pdo;
     diagEnsureTables();
@@ -668,6 +662,12 @@ function diagFinish(array $tok, array $in): array
     $row = $st->fetch(PDO::FETCH_ASSOC);
     if (!$row || (string)$row['id_user'] !== (string)$tok['uid']) return ['ok' => false, 'error' => 'not_started'];
     if ($row['finished_at']) return ['ok' => false, 'error' => 'used'];
+    $error = diagNetworkError(diagIpInfo($ip));
+    if ($error !== null) return ['ok' => false, 'error' => $error];
+    // Reports started before strict IP checks must restart on a verified connection.
+    if ($row['country'] !== 'IR' || $row['vpn'] === null || $row['vpn']) {
+        return ['ok' => false, 'error' => 'restart'];
+    }
     // تک‌مصرفی: فقط اولین گزارش ثبت می‌شود
     $claim = $pdo->prepare("UPDATE diag_report SET finished_at = ? WHERE nonce = ? AND finished_at IS NULL");
     $claim->execute([time(), $tok['nonce']]);
