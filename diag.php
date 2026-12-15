@@ -231,6 +231,7 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
     }
     var el = $('tg' + r.id);
     var ping = fa(r.ping_ms) + ' ms';
+    if (grades && grades.ping) ping += ' · ' + esc(grades.ping);
     if (r.samples.length < 3) ping += ' · ' + fa(3 - r.samples.length) + ' ناموفق';
     el.innerHTML = ping + '<br>⬇️ ' + speed(r.dl_kbps, r.dl_status, grades && grades.dl);
     if (r.ul_status) el.innerHTML += '<br>⬆️ ' + speed(r.ul_kbps, r.ul_status, grades && grades.ul);
@@ -371,7 +372,7 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
       });
       var v = r.verdict, good = v.code === 'all_ok';
       var h = '<h2>' + (good ? '✅ ' : '⚠️ ') + esc(v.title) + '</h2>';
-      if (v.grades) h += row('دانلود', esc(v.grades.dl)) + row('آپلود', esc(v.grades.ul));
+      if (v.grades) h += row('دانلود', esc(v.grades.dl)) + row('آپلود', esc(v.grades.ul)) + row('پینگ', esc(v.grades.ping));
       h += '<ul>' + v.advice.map(function(a){ return '<li>' + esc(a) + '</li>'; }).join('') + '</ul>';
       if (v.notes && v.notes.length) h += '<div class="note">' + v.notes.map(esc).join('<br>') + '</div>';
       if (v.grades) h += '<p><strong>' + (v.recommended

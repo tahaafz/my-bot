@@ -91,7 +91,7 @@ const next = () => new Promise(resolve => setImmediate(resolve));
       if (url.includes('a=report')) {
         reports++;
         assert.equal(downloads, 4);
-        return Response.json({ok:true,targets:[{ok:true,issues:['slow_ul'],grades:{dl:'متوسط',ul:'بسیار ضعیف'}}],verdict:{code:'route_quality',advice:[],notes:['جزئیات'],grades:{dl:'متوسط',ul:'بسیار ضعیف'},recommended:'node<1>'}});
+        return Response.json({ok:true,targets:[{ok:true,issues:['slow_ul'],grades:{dl:'متوسط',ul:'بسیار ضعیف',ping:'ضعیف'}}],verdict:{code:'route_quality',advice:[],notes:['جزئیات'],grades:{dl:'متوسط',ul:'بسیار ضعیف',ping:'ضعیف'},recommended:'node<1>'}});
       }
       if (url.endsWith('/dl')) {
         time += downloads++ % 4 === 0 ? 2000 : 500;
@@ -102,8 +102,8 @@ const next = () => new Promise(resolve => setImmediate(resolve));
     }
   });
   await next();
-  assert.match(ui.tg0.innerHTML, /بسیار ضعیف/);
-  assert.match(ui.verdict.innerHTML, /متوسط.*بسیار ضعیف.*جزئیات.*node&lt;1&gt;.*پیشنهاد می‌شود/);
+  assert.match(ui.tg0.innerHTML, /ms · ضعیف.*بسیار ضعیف/);
+  assert.match(ui.verdict.innerHTML, /متوسط.*بسیار ضعیف.*پینگ.*ضعیف.*جزئیات.*node&lt;1&gt;.*پیشنهاد می‌شود/);
   assert.equal(ui.tg0.className, 'v warn');
   assert.equal(downloads, 4);
   assert.match(ui.tg0.innerHTML, /۱۶[.]۷۸/);

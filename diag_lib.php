@@ -8,7 +8,8 @@ const DIAG_TOKEN_TTL = 1800;          // اعتبار لینک: ۳۰ دقیقه
 const DIAG_MAX_PER_HOUR = 6;          // سقف تست هر کاربر در ساعت (بار پنل)
 const DIAG_MAX_SERVICES = 5;
 const DIAG_MAX_TARGETS = 6;
-const DIAG_HIGH_PING_MS = 350;
+const DIAG_HIGH_PING_MS = 150;
+const DIAG_RECOMMEND_PING_LIMIT_MS = 350;
 const DIAG_PING_SPREAD_MS = 200;
 const DIAG_LOW_DL_KBPS = 16000;
 const DIAG_LOW_UL_KBPS = 6000;
@@ -478,26 +479,40 @@ function diagSpeedGrade(string $dir, ?float $kbps): ?string
     return 'عالی';
 }
 
+function diagPingGrade(float $ms): string
+{
+    return match (true) {
+        $ms < 50 => 'عالی',
+        $ms < 100 => 'خوب',
+        $ms < DIAG_HIGH_PING_MS => 'متوسط',
+        $ms < 250 => 'ضعیف',
+        default => 'بسیار ضعیف',
+    };
+}
+
 function diagSpeedOverview(array $targets): array
 {
     $tested = array_filter($targets, fn($t) => $t['ok'] !== null);
     $routes = array_filter($tested, fn($t) => $t['ok']);
     $grades = [];
-    foreach (['dl', 'ul'] as $dir) {
-        $values = array_filter(array_column($routes, $dir . '_kbps'));
+    // Each metric uses its own valid samples, including pings with failed transfers.
+    foreach (['dl' => 'dl_kbps', 'ul' => 'ul_kbps', 'ping' => 'ping_ms'] as $metric => $field) {
+        $values = array_filter(array_column($routes, $field));
         sort($values);
         $n = count($values);
-        // Only summarize a direction when most tested routes returned a speed.
-        $grades[$dir] = $n * 2 > count($tested)
-            ? diagSpeedGrade($dir, ($values[intdiv($n - 1, 2)] + $values[intdiv($n, 2)]) / 2)
-            : 'داده کافی نیست';
+        if ($n * 2 <= count($tested)) {
+            $grades[$metric] = 'داده کافی نیست';
+            continue;
+        }
+        $median = ($values[intdiv($n - 1, 2)] + $values[intdiv($n, 2)]) / 2;
+        $grades[$metric] = $metric === 'ping' ? diagPingGrade($median) : diagSpeedGrade($metric, $median);
     }
     $best = null;
     $rank = null;
     foreach ($routes as $t) {
         if (!$t['dl_kbps'] || !$t['ul_kbps']) continue;
         $issues = diagQuality($t);
-        if (isset($issues['unstable']) || isset($issues['high_ping'])) continue;
+        if (isset($issues['unstable']) || $t['ping_ms'] >= DIAG_RECOMMEND_PING_LIMIT_MS) continue;
         // Prefer healthy routes, then balance both speeds against latency and jitter.
         $score = sqrt($t['dl_kbps'] * $t['ul_kbps']) / (100 + $t['ping_ms'] + ($t['spread_ms'] ?? 0));
         $candidate = [empty($issues), $score];
@@ -652,7 +667,7 @@ function diagVerdict(array $c): array
         }
         $titles = [
             'unstable' => 'ارتباط با چند سرور ناپایدار بود',
-            'high_ping' => 'پینگ چند سرور بالاست',
+            'high_ping' => 'پینگ اینترنت شما بالاست',
             'dl_invalid' => 'چند سرور پاسخ معتبر دانلود ندادند',
             'ul_invalid' => 'چند سرور آپلود را تأیید نکردند',
         ];
@@ -768,6 +783,9 @@ function diagFinish(array $tok, array $in, string $ip): array
     $verdict = diagVerdict($ctx);
     if (!in_array($verdict['code'], ['vpn_on', 'renew', 'clock', 'interrupted', 'no_internet', 'untested', 'servers_blocked'], true)) {
         $verdict += diagSpeedOverview($targets);
+        if (in_array($verdict['grades']['ping'], ['ضعیف', 'بسیار ضعیف'], true)) {
+            $verdict['advice'][] = 'پینگ بالا می‌تواند باعث تأخیر در تماس صوتی و تصویری و لگ در بازی‌های آنلاین شود.';
+        }
     }
     $pdo->prepare("UPDATE diag_report SET clock_skew_ms = ?, inet_ir = ?, inet_foreign = ?, verdict = ?, targets = ?, vpn = ? WHERE nonce = ?")
         ->execute([$ctx['clock_skew_ms'], $ctx['inet_ir'] === null ? null : (int)$ctx['inet_ir'], $ctx['inet_foreign'] === null ? null : (int)$ctx['inet_foreign'],
@@ -778,7 +796,7 @@ function diagFinish(array $tok, array $in, string $ip): array
     return ['ok' => true, 'verdict' => $verdict, 'targets' => array_map(fn($t) => [
         'label' => $t['label'], 'ok' => $t['ok'], 'ping_ms' => $t['ping_ms'],
         'dl_kbps' => $t['dl_kbps'], 'ul_kbps' => $t['ul_kbps'],
-        'grades' => $t['ok'] ? ['dl' => diagSpeedGrade('dl', $t['dl_kbps']), 'ul' => diagSpeedGrade('ul', $t['ul_kbps'])] : null,
+        'grades' => $t['ok'] ? ['dl' => diagSpeedGrade('dl', $t['dl_kbps']), 'ul' => diagSpeedGrade('ul', $t['ul_kbps']), 'ping' => diagPingGrade($t['ping_ms'])] : null,
         'issues' => $t['ok'] ? array_keys(diagQuality($t)) : [],
     ], $targets)];
 }

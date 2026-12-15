@@ -1410,7 +1410,7 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
     $targets = allTargets('timeout');
     $targets[0] = allTargets('resolved', 90)[0];
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $targets], '2.1.2.3');
-    check(($r['verdict']['code'] ?? '') === 'use_config' && str_contains($r['verdict']['title'], 'ایرانسل') && $r['verdict']['recommended'] === 'CDN-1', 'some blocked → use CDN-1 on Irancell', $r['verdict'] ?? $r);
+    check(($r['verdict']['code'] ?? '') === 'use_config' && $r['verdict']['grades']['ping'] === 'داده کافی نیست' && str_contains($r['verdict']['title'], 'ایرانسل') && $r['verdict']['recommended'] === 'CDN-1', 'some blocked → use CDN-1 on Irancell', $r['verdict'] ?? $r);
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => allTargets('error', 50)]);
     check($r['verdict']['code'] === 'servers_blocked', 'fast errors are not successes');
     $partial = allTargets('resolved');
@@ -1428,6 +1428,22 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
         [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
         check($r['verdict']['code'] === $code, "majority quality warning: $code", $r);
     }
+    check(array_map('diagPingGrade', [49, 50, 99, 100, 149, 150, 249, 250]) ===
+        ['عالی', 'خوب', 'خوب', 'متوسط', 'متوسط', 'ضعیف', 'ضعیف', 'بسیار ضعیف'], 'ping grade boundaries');
+    [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => allTargets('resolved', 150)]);
+    check($r['verdict']['code'] === 'high_ping' && $r['verdict']['grades']['ping'] === 'ضعیف', 'weak ping prevents all_ok with adequate speeds');
+    $routes = allTargets('resolved', 250);
+    foreach ($routes as $i => &$target) {
+        $target['dl_kbps'] = 3000;
+        $target['ul_kbps'] = null;
+        $target['ul_status'] = 'timeout';
+        $target['ping_ms'] = [40, 90, 240, 260, 310, 420][$i];
+    }
+    unset($target);
+    [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
+    check($r['verdict']['code'] === 'slow_dl' && $r['verdict']['grades']['ping'] === 'بسیار ضعیف'
+        && $r['targets'][0]['grades']['ping'] === 'عالی' && str_contains(implode(' ', $r['verdict']['advice']), 'پینگ بالا'),
+        'ping median and warning survive slow downloads and missing uploads', $r['verdict']);
     // Support case: one fast download, five slow downloads and five slow completed uploads.
     $routes = allTargets('resolved');
     foreach ([21240, 15360, 4440, 12950, 11700, 9630] as $i => $dl) {
@@ -1443,12 +1459,12 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
         && str_contains($summary, 'هر ۵ تست کامل پایین بود') && $r['verdict']['title'] === 'اینترنت شما در این تست ضعیف بود'
         && str_contains($summary, 'سرعت پایین دانلود و آپلود') && !preg_match('/سرور|مسیر/', $summary)
         && !str_contains($summary, 'کانفیگ'), 'widespread slowdown is diagnosed with actual counts', $r['verdict']);
-    check($r['verdict']['grades'] === ['dl'=>'ضعیف', 'ul'=>'بسیار ضعیف'] && $r['verdict']['recommended'] === 'CDN-1', 'median grades and best stable route even with low speeds', $r['verdict']);
+    check($r['verdict']['grades'] === ['dl'=>'ضعیف', 'ul'=>'بسیار ضعیف', 'ping'=>'خوب'] && $r['verdict']['recommended'] === 'CDN-1', 'median grades and best stable route even with low speeds', $r['verdict']);
     check(!calls('1104'), 'slow connection verdict stays on the page');
     check(!str_contains($summary, 'زیر ') && str_contains($summary, '۱٫۸ مگابیت'), 'show measured speeds without reporting cutoffs');
     $border = array_map(fn($t) => ['dl_kbps'=>16000, 'ul_kbps'=>6000] + $t, allTargets('resolved'));
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $border]);
-    check($r['targets'][0]['grades'] === ['dl'=>'متوسط', 'ul'=>'متوسط'], 'support thresholds start the medium grade');
+    check($r['targets'][0]['grades'] === ['dl'=>'متوسط', 'ul'=>'متوسط', 'ping'=>'متوسط'], 'support thresholds start the medium grade');
     check($r['verdict']['code'] === 'all_ok', '16 and 6 Mbps are not below the thresholds');
     $below = array_map(fn($t) => ['ul_kbps'=>5999] + $t, $border);
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $below]);
