@@ -468,6 +468,47 @@ function diagFaNumber($value): string
     ]);
 }
 
+function diagSpeedGrade(string $dir, ?float $kbps): ?string
+{
+    if (!$kbps) return null;
+    $limits = $dir === 'dl' ? [5000, DIAG_LOW_DL_KBPS, 30000, 60000] : [2000, DIAG_LOW_UL_KBPS, 10000, 20000];
+    foreach ($limits as $i => $limit) {
+        if ($kbps < $limit) return ['بسیار ضعیف', 'ضعیف', 'متوسط', 'خوب'][$i];
+    }
+    return 'عالی';
+}
+
+function diagSpeedOverview(array $targets): array
+{
+    $tested = array_filter($targets, fn($t) => $t['ok'] !== null);
+    $routes = array_filter($tested, fn($t) => $t['ok']);
+    $grades = [];
+    foreach (['dl', 'ul'] as $dir) {
+        $values = array_filter(array_column($routes, $dir . '_kbps'));
+        sort($values);
+        $n = count($values);
+        // Only summarize a direction when most tested routes returned a speed.
+        $grades[$dir] = $n * 2 > count($tested)
+            ? diagSpeedGrade($dir, ($values[intdiv($n - 1, 2)] + $values[intdiv($n, 2)]) / 2)
+            : 'داده کافی نیست';
+    }
+    $best = null;
+    $rank = null;
+    foreach ($routes as $t) {
+        if (!$t['dl_kbps'] || !$t['ul_kbps']) continue;
+        $issues = diagQuality($t);
+        if (isset($issues['unstable']) || isset($issues['high_ping'])) continue;
+        // Prefer healthy routes, then balance both speeds against latency and jitter.
+        $score = sqrt($t['dl_kbps'] * $t['ul_kbps']) / (100 + $t['ping_ms'] + ($t['spread_ms'] ?? 0));
+        $candidate = [empty($issues), $score];
+        if ($rank === null || $candidate > $rank) {
+            $rank = $candidate;
+            $best = $t['label'];
+        }
+    }
+    return ['grades' => $grades, 'recommended' => $best];
+}
+
 // Compare each direction separately. A timeout is not a measured speed.
 function diagTransferSummary(array $routes, array $counts, int $total, bool $direct): ?array
 {
@@ -495,7 +536,7 @@ function diagTransferSummary(array $routes, array $counts, int $total, bool $dir
             $details[] = $detail;
         }
         if ($late) {
-            $details[] = "$label در " . diagFaNumber($late) . ' مسیر از ' . diagFaNumber($total) . ' مسیر در مهلت ۶ ثانیه‌ای کامل نشد.';
+            $details[] = "$label در " . diagFaNumber($late) . ' تست از ' . diagFaNumber($total) . ' تست در مهلت ۶ ثانیه‌ای کامل نشد.';
         }
     }
     if (!$slowDirections && !$timeouts) return null;
@@ -503,16 +544,22 @@ function diagTransferSummary(array $routes, array $counts, int $total, bool $dir
         $code = count($slowDirections) === 2 ? 'slow_both' : 'slow_' . array_key_first($slowDirections);
         $label = implode(' و ', $slowDirections);
         $title = $direct ? "سرعت $label اینترنت شما پایین است" : "سرعت $label در اتصال فعلی پایین است";
+        if ($direct && $code === 'slow_both') $title = 'اینترنت شما در این تست ضعیف بود';
         $stalled = array_diff_key($timeouts, $slowDirections);
         if ($stalled) $title .= ' و ' . implode(' و ', $stalled) . ' هم کند یا ناتمام بود';
         if ($direct) {
-            $details[] = 'کندی در بیشتر مسیرها دیده شد. احتمالاً مشکل از اینترنت شماست. برای مقایسه، همین تست را با وای‌فای یا سیم‌کارت دیگری تکرار کنید.';
+            $details[] = match ($code) {
+                'slow_dl' => 'کندی دانلود می‌تواند باعث شود صفحات دیر باز شوند و ویدیوها با وقفه پخش شوند.',
+                'slow_ul' => 'کندی آپلود می‌تواند ارسال فایل و پیام صوتی را طولانی کند و کیفیت تماس تصویری را کاهش دهد.',
+                default => 'سرعت پایین دانلود و آپلود می‌تواند باعث وقفه در پخش ویدیو، کندی ارسال فایل و افت کیفیت تماس تصویری شود.',
+            };
+            $details[] = 'برای مقایسه، همین تست را با وای‌فای یا سیم‌کارت دیگری تکرار کنید.';
         } else {
             $details[] = 'برای بررسی اینترنت خودتان، تست را بدون VPN یا پروکسی تکرار کنید.';
         }
     } else {
         $code = 'timeout';
-        $title = implode(' و ', $timeouts) . ' در بیشتر مسیرها کند یا ناتمام بود';
+        $title = implode(' و ', $timeouts) . ' در بیشتر تست‌ها کند یا ناتمام بود';
         $details[] = 'برای انتقال‌های ناتمام سرعت دقیق مشخص نیست. همین تست را با اینترنت دیگری تکرار کنید.';
     }
     return [$code, $title, $details];
@@ -558,7 +605,6 @@ function diagVerdict(array $c): array
     if ($badT) {
         $notes[] = 'پاسخ پینگ دریافت نشد — ' . implode('، ', array_column($badT, 'label'));
     }
-    $okLabels = implode('، ', array_slice($healthy, 0, 3));
 
     $v = fn($code, $title, $advice) => ['code' => $code, 'title' => $title, 'advice' => $advice, 'notes' => array_merge($notes, $routeNotes)];
 
@@ -590,7 +636,7 @@ function diagVerdict(array $c): array
     if ($foreign === false) {
         return $v('intl_down', 'اینترنت بین‌الملل روی ' . $op . ' اختلال دارد', array_values(array_filter([
             'سایت‌های داخلی باز شدند اما مقصدهای خارجی تست پاسخ ندادند.',
-            $okLabels !== '' ? "کانفیگ‌هایی که الان جواب دادند: $okLabels — همین‌ها را امتحان کنید." : 'کمی بعد دوباره امتحان کنید یا اینترنت دیگری (مثلاً وای‌فای یا سیم‌کارت دیگر) را امتحان کنید.',
+            'کمی بعد دوباره امتحان کنید یا اینترنت دیگری (مثلاً وای‌فای یا سیم‌کارت دیگر) را امتحان کنید.',
         ])));
     }
     if (!$okT && !$badT) {
@@ -614,7 +660,7 @@ function diagVerdict(array $c): array
             if ($measured >= 2 && ($counts[$code] ?? 0) * 2 > $measured) {
                 return $v($code, $title, [
                     'تعداد مسیرهای درگیر ' . diagFaNumber($counts[$code]) . ' از ' . diagFaNumber($measured) . ' بود.',
-                    $okLabels ? "مسیرهای بهتر در این تست: $okLabels" : 'برای مقایسه همین تست را با اینترنت دیگری تکرار کنید.',
+                    'برای مقایسه همین تست را با اینترنت دیگری تکرار کنید.',
                 ]);
             }
         }
@@ -623,12 +669,11 @@ function diagVerdict(array $c): array
             foreach (diagQuality($route) as $code => $text) $problems[$code] = $text;
         }
         return $v('route_quality', implode('، ', array_unique($problems)), [
-            $okLabels ? "مسیرهای بهتر در این تست: $okLabels" : 'مشکل در همهٔ مسیرها یکسان نبود. جزئیات هر مسیر را جداگانه بررسی کنید.',
+            'مشکل در همهٔ مسیرها یکسان نبود. جزئیات هر مسیر را جداگانه بررسی کنید.',
         ]);
     }
-    if ($badT && $okLabels !== '') {
+    if ($badT && $healthy) {
         return $v('use_config', 'بعضی سرورها روی ' . $op . ' در دسترس نیستند', [
-            "روی $op از این کانفیگ استفاده کنید: $okLabels",
             'کانفیگ‌هایی که جواب ندادند: ' . implode('، ', array_slice(array_map(fn($t) => '«' . $t['label'] . '»', $badT), 0, 3)),
         ]);
     }
@@ -648,7 +693,7 @@ function diagVerdict(array $c): array
     }
     if (!$okSvcs) return $v('service_unknown', 'وضعیت سرویس مشخص نیست', ['مقصدهای تست پاسخ دادند اما وضعیت اشتراک تأیید نشد.']);
     return $v('all_ok', 'در تست مسیرها مشکلی دیده نشد', [
-        'سرویس فعال است و سرورها در دسترس‌اند. برنامه را کامل ببندید و دوباره باز کنید، و اگر چند کانفیگ دارید یکی دیگر را امتحان کنید.',
+        'سرویس فعال است و سرورها در دسترس‌اند. اگر مشکل ادامه دارد، برنامه را کامل ببندید و دوباره باز کنید.',
         'این تست اتصال خود VPN را بررسی نمی‌کند. اگر وصل نمی‌شوید، لینک اشتراک را در برنامه به‌روز کنید.',
     ]);
 }
@@ -721,6 +766,9 @@ function diagFinish(array $tok, array $in, string $ip): array
         'inet_foreign' => array_key_exists('inet_foreign', $in) ? diagBool($in['inet_foreign']) : null,
     ];
     $verdict = diagVerdict($ctx);
+    if (!in_array($verdict['code'], ['vpn_on', 'renew', 'clock', 'interrupted', 'no_internet', 'untested', 'servers_blocked'], true)) {
+        $verdict += diagSpeedOverview($targets);
+    }
     $pdo->prepare("UPDATE diag_report SET clock_skew_ms = ?, inet_ir = ?, inet_foreign = ?, verdict = ?, targets = ?, vpn = ? WHERE nonce = ?")
         ->execute([$ctx['clock_skew_ms'], $ctx['inet_ir'] === null ? null : (int)$ctx['inet_ir'], $ctx['inet_foreign'] === null ? null : (int)$ctx['inet_foreign'],
             $verdict['code'], json_encode($targets, JSON_UNESCAPED_UNICODE),
@@ -730,6 +778,7 @@ function diagFinish(array $tok, array $in, string $ip): array
     return ['ok' => true, 'verdict' => $verdict, 'targets' => array_map(fn($t) => [
         'label' => $t['label'], 'ok' => $t['ok'], 'ping_ms' => $t['ping_ms'],
         'dl_kbps' => $t['dl_kbps'], 'ul_kbps' => $t['ul_kbps'],
+        'grades' => $t['ok'] ? ['dl' => diagSpeedGrade('dl', $t['dl_kbps']), 'ul' => diagSpeedGrade('ul', $t['ul_kbps'])] : null,
         'issues' => $t['ok'] ? array_keys(diagQuality($t)) : [],
     ], $targets)];
 }

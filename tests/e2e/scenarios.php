@@ -1410,7 +1410,7 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
     $targets = allTargets('timeout');
     $targets[0] = allTargets('resolved', 90)[0];
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $targets], '2.1.2.3');
-    check(($r['verdict']['code'] ?? '') === 'use_config' && str_contains(implode(' ', $r['verdict']['advice']), 'ایرانسل') && str_contains(implode(' ', $r['verdict']['advice']), 'CDN-1'), 'some blocked → use CDN-1 on Irancell', $r['verdict'] ?? $r);
+    check(($r['verdict']['code'] ?? '') === 'use_config' && str_contains($r['verdict']['title'], 'ایرانسل') && $r['verdict']['recommended'] === 'CDN-1', 'some blocked → use CDN-1 on Irancell', $r['verdict'] ?? $r);
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => allTargets('error', 50)]);
     check($r['verdict']['code'] === 'servers_blocked', 'fast errors are not successes');
     $partial = allTargets('resolved');
@@ -1440,12 +1440,15 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
     $summary = implode(' ', $r['verdict']['advice']);
     check($r['verdict']['code'] === 'slow_both' && str_contains($summary, '۵ تست از ۶ تست کامل پایین بود')
-        && str_contains($summary, 'هر ۵ تست کامل پایین بود') && str_contains($summary, 'مشکل از اینترنت شماست')
+        && str_contains($summary, 'هر ۵ تست کامل پایین بود') && $r['verdict']['title'] === 'اینترنت شما در این تست ضعیف بود'
+        && str_contains($summary, 'سرعت پایین دانلود و آپلود') && !preg_match('/سرور|مسیر/', $summary)
         && !str_contains($summary, 'کانفیگ'), 'widespread slowdown is diagnosed with actual counts', $r['verdict']);
+    check($r['verdict']['grades'] === ['dl'=>'ضعیف', 'ul'=>'بسیار ضعیف'] && $r['verdict']['recommended'] === 'CDN-1', 'median grades and best stable route even with low speeds', $r['verdict']);
     check(!calls('1104'), 'slow connection verdict stays on the page');
     check(!str_contains($summary, 'زیر ') && str_contains($summary, '۱٫۸ مگابیت'), 'show measured speeds without reporting cutoffs');
     $border = array_map(fn($t) => ['dl_kbps'=>16000, 'ul_kbps'=>6000] + $t, allTargets('resolved'));
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $border]);
+    check($r['targets'][0]['grades'] === ['dl'=>'متوسط', 'ul'=>'متوسط'], 'support thresholds start the medium grade');
     check($r['verdict']['code'] === 'all_ok', '16 and 6 Mbps are not below the thresholds');
     $below = array_map(fn($t) => ['ul_kbps'=>5999] + $t, $border);
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $below]);
@@ -1466,7 +1469,7 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
     mark();
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
     $summary = implode(' ', $r['verdict']['advice']);
-    check($r['verdict']['code'] === 'slow_dl' && str_contains($summary, '۵ مسیر از ۶') && str_contains($summary, '۰٫۴۸')
+    check($r['verdict']['code'] === 'slow_dl' && str_contains($summary, '۵ تست از ۶') && str_contains($summary, '۰٫۴۸')
         && str_contains($summary, 'دانلود در ۴ تست از ۵'), 'measured download weakness and upload timeouts are both shown', $r['verdict']);
     check(!calls('1104') && str_contains($summary, 'آپلود'), 'upload details stay on the page');
     foreach ($routes as &$route) $route['dl_kbps'] = 20000;
@@ -1474,6 +1477,7 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
     $routes[3]['ul_kbps'] = null;
     $routes[3]['ul_status'] = 'timeout';
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
+    check($r['verdict']['grades']['ul'] === 'داده کافی نیست' && $r['verdict']['recommended'] === null, 'no invented grade or recommendation on upload timeouts');
     check($r['verdict']['code'] === 'timeout' && str_contains($r['verdict']['title'], 'آپلود'), 'timeouts do not invent a measured speed');
     $routes = array_map(fn($t) => ['ul_kbps'=>null, 'ul_status'=>'invalid'] + $t, allTargets('resolved'));
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
@@ -1483,11 +1487,15 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
     check($r['verdict']['code'] === 'slow_both', 'both directions can be weak together');
     $routes = allTargets('resolved');
     $routes[0]['samples'] = [100, 110];
+    $routes[0]['dl_kbps'] = 100000;
+    $routes[0]['ul_kbps'] = 20000;
+    $routes[1]['dl_kbps'] = 30000;
+    $routes[1]['ul_kbps'] = 10000;
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
     check($r['verdict']['code'] === 'route_quality' && $r['targets'][0]['ping_ms'] === 105
-        && !str_contains(implode(' ', $r['verdict']['advice']), 'CDN-1'), 'failed ping excludes route from suggestions', $r);
+        && $r['verdict']['recommended'] === 'CDN-2' && $r['targets'][0]['grades']['ul'] === 'عالی' && $r['targets'][1]['grades']['dl'] === 'خوب', 'failed ping excludes route from suggestions', $r);
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes, 'offline' => true]);
-    check($r['verdict']['code'] === 'interrupted', 'browser went offline during the test', $r);
+    check($r['verdict']['code'] === 'interrupted' && !isset($r['verdict']['recommended']), 'browser went offline during the test', $r);
     diagService('1104', '1104_none', ['links' => ['vless://id@unknown.example.com:443?security=tls&type=tcp']]);
     [$start, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => allTargets('resolved')], '5.1.2.3', '1104_none');
     check($start['targets'][0]['urls'] === null && $r['verdict']['code'] === 'untested', 'unconfigured nodes cannot report a success', $r);

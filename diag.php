@@ -224,16 +224,16 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
     }
     return Math.round(3 * bytes * 8 / Math.max(1, now() - started));
   }
-  function renderSpeeds(r, issues) {
-    function speed(value, status, slow) {
+  function renderSpeeds(r, issues, grades) {
+    function speed(value, status, grade) {
       if (!value) return {timeout:'مهلت ۶ ثانیه تمام شد', invalid:'پاسخ نامعتبر', error:'خطای ارتباط'}[status] || 'نامشخص';
-      return fa((value / 1000).toFixed(2)) + ' Mbps' + (slow ? ' · کند' : '');
+      return fa((value / 1000).toFixed(2)) + ' Mbps' + (grade ? ' · ' + esc(grade) : '');
     }
     var el = $('tg' + r.id);
     var ping = fa(r.ping_ms) + ' ms';
     if (r.samples.length < 3) ping += ' · ' + fa(3 - r.samples.length) + ' ناموفق';
-    el.innerHTML = ping + '<br>⬇️ ' + speed(r.dl_kbps, r.dl_status, issues && issues.includes('slow_dl'));
-    if (r.ul_status) el.innerHTML += '<br>⬆️ ' + speed(r.ul_kbps, r.ul_status, issues && issues.includes('slow_ul'));
+    el.innerHTML = ping + '<br>⬇️ ' + speed(r.dl_kbps, r.dl_status, grades && grades.dl);
+    if (r.ul_status) el.innerHTML += '<br>⬆️ ' + speed(r.ul_kbps, r.ul_status, grades && grades.ul);
     if (issues) el.className = 'v ' + (!issues.length && r.dl_kbps && r.ul_kbps ? 'ok' : 'warn');
   }
   async function speedTests(nodes) {
@@ -367,11 +367,16 @@ button.btn{width:100%;border:0;font:inherit;cursor:pointer}
       if (r.received) { stage('گزارش قبلاً ثبت شده است. برای تست جدید از ربات لینک بگیرید.', 100); show('back'); return; }
       if (!r.ok) return fail('ثبت نتیجه انجام نشد؛ از ربات لینک جدید بگیرید.');
       (r.targets || []).forEach(function(target, id){
-        if (target.ok && res.targets[id].outcome === 'resolved') renderSpeeds(res.targets[id], target.issues);
+        if (target.ok && res.targets[id].outcome === 'resolved') renderSpeeds(res.targets[id], target.issues, target.grades);
       });
       var v = r.verdict, good = v.code === 'all_ok';
-      var h = '<h2>' + (good ? '✅ ' : '⚠️ ') + esc(v.title) + '</h2><ul>' + v.advice.map(function(a){ return '<li>' + esc(a) + '</li>'; }).join('') + '</ul>';
+      var h = '<h2>' + (good ? '✅ ' : '⚠️ ') + esc(v.title) + '</h2>';
+      if (v.grades) h += row('دانلود', esc(v.grades.dl)) + row('آپلود', esc(v.grades.ul));
+      h += '<ul>' + v.advice.map(function(a){ return '<li>' + esc(a) + '</li>'; }).join('') + '</ul>';
       if (v.notes && v.notes.length) h += '<div class="note">' + v.notes.map(esc).join('<br>') + '</div>';
+      if (v.grades) h += '<p><strong>' + (v.recommended
+        ? 'با توجه به کیفیت اینترنت شما، سرور «<bdi>' + esc(v.recommended) + '</bdi>» پیشنهاد می‌شود.'
+        : 'نتایج این تست برای پیشنهاد سرور کافی نیست.') + '</strong></p>';
       var el = $('verdict'); el.innerHTML = h; el.classList.add(good ? 'good' : 'badv'); show('verdict');
       $('svcCard').parentNode.insertBefore(el, $('svcCard'));
       stage('تست تمام شد.', 100); show('back');
