@@ -1493,10 +1493,19 @@ scenario('50. Report: verdicts, stored row, admin report, one report per link', 
     $routes[3]['ul_kbps'] = null;
     $routes[3]['ul_status'] = 'timeout';
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
-    check($r['verdict']['grades']['ul'] === 'داده کافی نیست' && $r['verdict']['recommended'] === null, 'no invented grade or recommendation on upload timeouts');
+    check($r['verdict']['grades'] === ['dl'=>'متوسط', 'ul'=>'بسیار ضعیف', 'ping'=>'متوسط'] && $r['verdict']['recommended'] === null, 'upload timeouts affect only upload quality');
     check($r['verdict']['code'] === 'timeout' && str_contains($r['verdict']['title'], 'آپلود'), 'timeouts do not invent a measured speed');
+    $routes = array_map(fn($t) => ['dl_kbps'=>null, 'dl_status'=>'timeout', 'ul_kbps'=>null, 'ul_status'=>'timeout'] + $t, allTargets('resolved', 400));
+    $routes[0]['dl_kbps'] = 1731;
+    $routes[0]['ul_kbps'] = 396;
+    $routes[0]['dl_status'] = $routes[0]['ul_status'] = 'ok';
+    [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
+    check($r['verdict']['grades'] === ['dl'=>'بسیار ضعیف', 'ul'=>'بسیار ضعیف', 'ping'=>'بسیار ضعیف']
+        && str_contains($r['verdict']['title'], 'بسیار ضعیف') && $r['targets'][1]['dl_kbps'] === null
+        && $r['verdict']['recommended'] === null, 'five timeouts in both directions grade very poor without invented speeds', $r['verdict']);
     $routes = array_map(fn($t) => ['ul_kbps'=>null, 'ul_status'=>'invalid'] + $t, allTargets('resolved'));
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);
+    check($r['verdict']['grades']['ul'] === 'داده کافی نیست', 'invalid responses do not count as timeouts');
     check($r['verdict']['code'] === 'ul_invalid', 'invalid responses are distinct from low upload speed');
     $routes = array_map(fn($t) => ['dl_kbps'=>1600, 'ul_kbps'=>400] + $t, allTargets('resolved'));
     [, $r] = diagRun('1104', DIAG_HEALTHY + ['targets' => $routes]);

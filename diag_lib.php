@@ -501,7 +501,10 @@ function diagSpeedOverview(array $targets): array
         sort($values);
         $n = count($values);
         if ($n * 2 <= count($tested)) {
-            $grades[$metric] = 'داده کافی نیست';
+            // Timeouts indicate poor quality without supplying a numeric speed.
+            $late = $metric === 'ping' ? 0 : count(array_filter($routes,
+                fn($t) => ($t[$metric . '_status'] ?? '') === 'timeout'));
+            $grades[$metric] = $late * 2 > count($tested) ? 'بسیار ضعیف' : 'داده کافی نیست';
             continue;
         }
         $median = ($values[intdiv($n - 1, 2)] + $values[intdiv($n, 2)]) / 2;
@@ -575,7 +578,7 @@ function diagTransferSummary(array $routes, array $counts, int $total, bool $dir
     } else {
         $code = 'timeout';
         $title = implode(' و ', $timeouts) . ' در بیشتر تست‌ها کند یا ناتمام بود';
-        $details[] = 'برای انتقال‌های ناتمام سرعت دقیق مشخص نیست. همین تست را با اینترنت دیگری تکرار کنید.';
+        $details[] = 'برای مقایسه، همین تست را با وای‌فای یا سیم‌کارت دیگری تکرار کنید.';
     }
     return [$code, $title, $details];
 }
@@ -783,6 +786,9 @@ function diagFinish(array $tok, array $in, string $ip): array
     $verdict = diagVerdict($ctx);
     if (!in_array($verdict['code'], ['vpn_on', 'renew', 'clock', 'interrupted', 'no_internet', 'untested', 'servers_blocked'], true)) {
         $verdict += diagSpeedOverview($targets);
+        if ($verdict['code'] === 'timeout' && $verdict['grades']['dl'] === 'بسیار ضعیف' && $verdict['grades']['ul'] === 'بسیار ضعیف') {
+            $verdict['title'] = 'کیفیت دانلود و آپلود اینترنت شما در این تست بسیار ضعیف بود';
+        }
         if (in_array($verdict['grades']['ping'], ['ضعیف', 'بسیار ضعیف'], true)) {
             $verdict['advice'][] = 'پینگ بالا می‌تواند باعث تأخیر در تماس صوتی و تصویری و لگ در بازی‌های آنلاین شود.';
         }
