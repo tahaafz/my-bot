@@ -1651,6 +1651,43 @@ scenario('55. A second card deposit waits until the admin reviews the first; adm
     check(user('1123')['step'] === 'cart_to_cart_user', 'after review a new deposit is allowed', [texts(calls('1123')), user('1123')['step']]);
 });
 
+scenario('56. Replace-volume renewal resets usage before raising the limit; a failed reset changes nothing and is retried', function () {
+    global $PANEL_STATE;
+    q("UPDATE marzban_panel SET renew_mode = 'replaceVolume'");
+    seedUser('1130', 500000);
+    seedService('1130', 'svc1130', 10);
+    setPanelUser('svc1130', ['used_traffic' => 15 * 1024 ** 3, 'expire' => time() - 3600]);
+    callback('1130', 'extend_svc1130');
+    callback('1130', 'serviceextendselect_p1');
+    file_put_contents($PANEL_STATE . '.log', '');
+    callback('1130', 'confirmserivce-p1');
+    $log = (string)file_get_contents($PANEL_STATE . '.log');
+    $resetAt = strpos($log, 'POST /api/user/svc1130/reset');
+    $putAt = strpos($log, 'PUT /api/user/svc1130');
+    check($resetAt !== false && $putAt !== false && $resetAt < $putAt, 'usage reset is sent before the new limit', $log);
+    $p = panelState()['svc1130'];
+    check((int)$p['used_traffic'] === 0 && (int)$p['data_limit'] === 30 * 1024 ** 3 && $p['expire'] > time() + 29 * 86400, 'service renewed fresh', $p);
+
+    seedUser('1131', 500000);
+    seedService('1131', 'svc1131', 10);
+    setPanelUser('svc1131', ['used_traffic' => 15 * 1024 ** 3, 'expire' => time() - 3600]);
+    callback('1131', 'extend_svc1131');
+    callback('1131', 'serviceextendselect_p1');
+    touch($PANEL_STATE . '.fail_reset');
+    file_put_contents($PANEL_STATE . '.log', '');
+    callback('1131', 'confirmserivce-p1');
+    $log = (string)file_get_contents($PANEL_STATE . '.log');
+    $p = panelState()['svc1131'];
+    check(!str_contains($log, 'PUT /api/user/svc1131') && (int)$p['data_limit'] === 10 * 1024 ** 3, 'reset failed: the limit is not raised over old usage', [$log, $p]);
+    $retry = one("SELECT status FROM reservation WHERE id_user = '1131' AND type = 'renew_deferred' ORDER BY id DESC LIMIT 1");
+    check(($retry['status'] ?? '') === 'queued', 'renewal kept in the retry queue', $retry);
+    unlink($PANEL_STATE . '.fail_reset');
+    runRenewalsCron();
+    $p = panelState()['svc1131'];
+    check((int)$p['used_traffic'] === 0 && (int)$p['data_limit'] === 30 * 1024 ** 3, 'retry resets and renews once the panel answers', $p);
+    q("UPDATE marzban_panel SET renew_mode = 'addvolume'");
+});
+
 // ---------------------------------------------------------------------------
 $failed = array_filter($results, fn($r) => !$r[1]);
 echo "\n" . (count($results) - count($failed)) . " passed, " . count($failed) . " failed\n";

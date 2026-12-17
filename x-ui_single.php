@@ -199,7 +199,8 @@ function ResetUserDataUsagex_uisin($usernamepanel, $namepanel){
     global $connect;
     $data_user = get_clinets($usernamepanel,$namepanel);
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $namepanel,"select");
-    xui_request($marzban_list_get, 'POST', "/panel/api/inbounds/{$marzban_list_get['inboundid']}/resetClientTraffic/" . rawurlencode($data_user['email']));
+    $response = xui_request($marzban_list_get, 'POST', "/panel/api/inbounds/{$marzban_list_get['inboundid']}/resetClientTraffic/" . rawurlencode($data_user['email']));
+    return json_decode($response['body'] ?? '', true);
 }
 function removeClient($location,$username){
     global $connect;

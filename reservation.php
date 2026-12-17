@@ -358,6 +358,22 @@ function performServiceRenewal(array $userRow, array $nameloc, array $product, a
             $modifyResult = ['status' => 'successful'];
             $maxRetries = 0;
         }
+        // مصرف قبل از حجم جدید صفر می‌شود. اگر برعکس باشد، چند ثانیه سرویس فعال است ولی مصرف قبلی
+        // از حجم جدید بیشتر است و بررسی دوره‌ای مرزبان آن را limited می‌کند (مثل 7479945203_221c).
+        if (!$alreadyApplied && $renewMode === 'replaceVolume' && (int)($currentData['used_traffic'] ?? 0) > 0) {
+            $resetOk = false;
+            for ($attempt = 1; $attempt <= $maxRetries && !$resetOk; $attempt++) {
+                $resetResult = $ManagePanel->ResetUserDataUsage($nameloc['Service_location'], $serviceUsername);
+                $resetOk = is_array($resetResult) && (isset($resetResult['username']) || ($resetResult['success'] ?? false) === true);
+                if (!$resetOk && $attempt < $maxRetries) {
+                    sleep($retryGaps[$attempt - 1] ?? 2);
+                }
+            }
+            if (!$resetOk) {
+                $modifyResult = ['status' => 'Unsuccessful', 'msg' => 'reset_usage_failed'];
+                $maxRetries = 0;
+            }
+        }
         for ($attempt = 1; $attempt <= $maxRetries; $attempt++) {
             $modifyResult = $ManagePanel->Modifyuser($serviceUsername, $nameloc['Service_location'], $datam);
             if (is_array($modifyResult) && ($modifyResult['status'] ?? '') === 'successful') {
@@ -366,9 +382,6 @@ function performServiceRenewal(array $userRow, array $nameloc, array $product, a
             if ($attempt < $maxRetries) {
                 sleep($retryGaps[$attempt - 1] ?? 2);
             }
-        }
-        if (!$alreadyApplied && $renewMode === 'replaceVolume' && is_array($modifyResult) && ($modifyResult['status'] ?? '') === 'successful') {
-            $ManagePanel->ResetUserDataUsage($nameloc['Service_location'], $serviceUsername);
         }
     }
     if (!is_array($modifyResult) || ($modifyResult['status'] ?? '') !== 'successful') {

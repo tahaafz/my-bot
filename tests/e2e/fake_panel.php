@@ -75,7 +75,8 @@ if ($path === '/api/admin/token') {
     $name = urldecode($m[1]);
     if (!isset($state[$name])) { out(404, ['detail' => 'User not found']); }
     elseif (!empty($m[2])) {
-        if ($fail) { out(400, ['detail' => 'fake panel failure']); }
+        // E2E_PANEL_STATE.fail_reset: only the usage reset fails
+        if ($fail || file_exists($stateFile . '.fail_reset')) { out(400, ['detail' => 'fake panel failure']); }
         else { $state[$name]['used_traffic'] = 0; out(200, userView($state[$name])); }
     } elseif ($method === 'GET') { out(200, userView($state[$name])); }
     elseif ($method === 'PUT') {
