@@ -765,6 +765,7 @@ try {
         $connect->query("INSERT INTO PaySetting (NamePay,ValuePay) VALUES ('perfectmoney_PassPhrase','0')");
         $connect->query("INSERT INTO PaySetting (NamePay,ValuePay) VALUES ('status_perfectmoney','offperfectmoney')");
         $connect->query("INSERT INTO PaySetting (NamePay,ValuePay) VALUES ('cart_auto_approve','off')");
+        $connect->query("INSERT INTO PaySetting (NamePay,ValuePay) VALUES ('cart_auto_approve_all_two','off')");
         $connect->query("INSERT INTO PaySetting (NamePay,ValuePay) VALUES ('trusted_receipt_last_report','')");
     }
     else{
@@ -780,6 +781,7 @@ try {
         $connect->query("INSERT IGNORE INTO PaySetting (NamePay,ValuePay) VALUES ('perfectmoney_PassPhrase','0')");
         $connect->query("INSERT IGNORE INTO PaySetting (NamePay,ValuePay) VALUES ('status_perfectmoney','offperfectmoney')");
         $connect->query("INSERT IGNORE INTO PaySetting (NamePay,ValuePay) VALUES ('cart_auto_approve','off')");
+        $connect->query("INSERT IGNORE INTO PaySetting (NamePay,ValuePay) VALUES ('cart_auto_approve_all_two','off')");
         $connect->query("INSERT IGNORE INTO PaySetting (NamePay,ValuePay) VALUES ('trusted_receipt_last_report','')");
 
 

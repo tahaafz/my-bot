@@ -164,6 +164,26 @@ function cartAutoApproveEnabled(): bool
     return ($setting['ValuePay'] ?? 'off') === 'on';
 }
 
+// حالت «تا ۲ رسید برای همه»: وقتی روشن باشد، رسید همه‌ی کاربران (حتی کسانی که تایید خودکارشان لغو شده)
+// تا ۲ رسید در ۲۴ ساعت خودکار تایید می‌شود. به‌صورت پیش‌فرض خاموش است.
+function cartAutoApproveAllTwoEnabled(): bool
+{
+    $setting = select("PaySetting", "ValuePay", "NamePay", "cart_auto_approve_all_two", "select");
+    return ($setting['ValuePay'] ?? 'off') === 'on';
+}
+
+function setPaySettingValue(string $name, string $value): void
+{
+    global $pdo;
+    $stmt = $pdo->prepare("SELECT 1 FROM PaySetting WHERE NamePay = ? LIMIT 1");
+    $stmt->execute([$name]);
+    if ($stmt->fetchColumn()) {
+        $pdo->prepare("UPDATE PaySetting SET ValuePay = ? WHERE NamePay = ?")->execute([$value, $name]);
+    } else {
+        $pdo->prepare("INSERT INTO PaySetting (NamePay, ValuePay) VALUES (?, ?)")->execute([$name, $value]);
+    }
+}
+
 function resolveTrustedCardLevel(int $trustedLevel): int
 {
     $trustedCardMap = [98 => 1];
@@ -280,6 +300,7 @@ function sendReceiptToTrustedUser(
 function cartAutoApproveKeyboard(): string
 {
     $isOn = cartAutoApproveEnabled();
+    $allTwoOn = cartAutoApproveAllTwoEnabled();
     return json_encode([
         'inline_keyboard' => [
             [
@@ -288,8 +309,25 @@ function cartAutoApproveKeyboard(): string
                     'callback_data' => $isOn ? 'cart_auto_approve_off' : 'cart_auto_approve_on'
                 ],
             ],
+            [
+                [
+                    'text' => $allTwoOn ? '✅ تا ۲ رسید برای همه: روشن' : '❌ تا ۲ رسید برای همه: خاموش',
+                    'callback_data' => $allTwoOn ? 'cart_auto_approve_all_two_off' : 'cart_auto_approve_all_two_on'
+                ],
+            ],
         ]
     ]);
+}
+
+function cartAutoApproveSettingsText(): string
+{
+    $mainStatus = cartAutoApproveEnabled() ? '✅ روشن' : '❌ خاموش';
+    $allTwoStatus = cartAutoApproveAllTwoEnabled() ? '✅ روشن' : '❌ خاموش';
+    return "🤖 تایید خودکار رسید کارت به کارت\n\n"
+        . "اگر روشن باشد، رسیدهای واجد شرایط به‌صورت خودکار تایید می‌شوند اما همچنان برای ادمین ارسال خواهند شد.\n\n"
+        . "وضعیت: {$mainStatus}\n\n"
+        . "📌 حالت «تا ۲ رسید برای همه»: {$allTwoStatus}\n"
+        . "وقتی روشن باشد، تا ۲ رسید در ۲۴ ساعت برای همه‌ی کاربران (حتی کاربرانی که تایید خودکارشان لغو شده) خودکار تایید می‌شود. رسیدهای بیشتر یا مبلغ ۲ میلیون تومان و بالاتر همچنان باید توسط ادمین بررسی شوند.";
 }
 
 function autoApprovedReceiptKeyboard(string $orderId): string
@@ -379,6 +417,24 @@ function userInfoKeyboard(array $targetUser, array $textbotlang): string
             ],
         ]
     ]);
+}
+
+function userRecentCartReceiptCount(string $userId, string $excludeOrderId = ''): int
+{
+    global $pdo;
+    $stmt = $pdo->prepare("SELECT id_order, time FROM Payment_report WHERE id_user = ? AND Payment_Method = 'cart to cart'");
+    $stmt->execute([$userId]);
+    $threshold = time() - 86400;
+    $count = 0;
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        if ($excludeOrderId !== '' && (string)$row['id_order'] === $excludeOrderId) {
+            continue;
+        }
+        if (paymentTimeToTimestamp($row['time'] ?? '') >= $threshold) {
+            $count++;
+        }
+    }
+    return $count;
 }
 
 function userHasRecentCartReceipt(string $userId, string $excludeOrderId = ''): bool
@@ -3476,6 +3532,11 @@ if (!empty($setting['Channel_Report'])) {
         && $priceValue < 1000000
         && (int)($user['disable_auto_receipt_approval'] ?? 0) !== 1
         && ($ignoreRecentReceiptRule || !userHasRecentCartReceipt((string)$from_id, $randomString));
+    // حالت «تا ۲ رسید برای همه»: این رسید و حداکثر یک رسید دیگر در ۲۴ ساعت گذشته، برای همه‌ی کاربران خودکار تایید شود
+    if (!$autoApproveEligible && cartAutoApproveAllTwoEnabled()) {
+        $autoApproveEligible = $priceValue < 2000000
+            && userRecentCartReceiptCount((string)$from_id, $randomString) < 2;
+    }
     $textsendrasid = "
                 ⭕️ یک پرداخت جدید انجام شده است .
             
@@ -5839,8 +5900,7 @@ if ($text == "🔌 وضعیت درگاه آفلاین") {
     sendmessage($from_id, $textbotlang['Admin']['Status']['cardTitle'], $card_Status, 'HTML');
 }
 if ($text == "🤖 تایید خودکار رسید") {
-    $autoApproveText = "🤖 تایید خودکار رسید کارت به کارت\n\nاگر روشن باشد، رسیدهای واجد شرایط به‌صورت خودکار تایید می‌شوند اما همچنان برای ادمین ارسال خواهند شد.";
-    sendmessage($from_id, $autoApproveText, cartAutoApproveKeyboard(), 'HTML');
+    sendmessage($from_id, cartAutoApproveSettingsText(), cartAutoApproveKeyboard(), 'HTML');
 }
 if ($datain == "oncard") {
     update("PaySetting", "ValuePay", "offcard", "NamePay", "Cartstatus");
@@ -5855,6 +5915,9 @@ if ($datain == "cart_auto_approve_on") {
 } elseif ($datain == "cart_auto_approve_off") {
     update("PaySetting", "ValuePay", "off", "NamePay", "cart_auto_approve");
     Editmessagetext($from_id, $message_id, "🤖 تایید خودکار رسید کارت به کارت\n\nوضعیت: ❌ خاموش", cartAutoApproveKeyboard());
+} elseif ($datain == "cart_auto_approve_all_two_on" || $datain == "cart_auto_approve_all_two_off") {
+    setPaySettingValue("cart_auto_approve_all_two", $datain == "cart_auto_approve_all_two_on" ? "on" : "off");
+    Editmessagetext($from_id, $message_id, cartAutoApproveSettingsText(), cartAutoApproveKeyboard());
 }
 if ($datain == "auto_approved_info") {
     telegram('answerCallbackQuery', [
